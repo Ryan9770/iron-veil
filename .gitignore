@@ -1,0 +1,10 @@
+node_modules/
+dist/
+test-results/
+artifacts/
+.agents/
+skills-lock.json
+public/textures/tactical_fence_mesh.png
+bodycam_game.webp
+*.log
+.DS_Store

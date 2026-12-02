@@ -1,0 +1,541 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#090d12" />
+    <link rel="icon" href="data:," />
+    <title>OPERATION: IRON VEIL</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Rajdhani:wght@500;600;700&family=Teko:wght@500;600;700&display=swap"
+      media="print"
+      onload="this.media='all'"
+    />
+  </head>
+  <body>
+    <main id="app">
+      <canvas id="game-canvas" aria-label="Operation Iron Veil 3D tactical battlefield"></canvas>
+
+      <!-- Screen-edge combat feedback & optional bodycam stamp -->
+      <div id="cod-screen-fx" aria-hidden="true">
+        <div id="cod-damage-vignette"></div>
+        <div id="cod-lowhealth-vignette"></div>
+        <div id="cod-bodycam-overlay" hidden>
+          <div class="bodycam-stamp-line">
+            <span class="bodycam-rec-tag">REC</span>
+            <span class="bodycam-dot" aria-hidden="true"></span>
+            <span class="bodycam-cam-id">AXON-TAC 04</span>
+            <span class="bodycam-sep" aria-hidden="true">//</span>
+            <span class="bodycam-clock" id="cod-bodycam-stamp">2026-12-01  08:14:22Z</span>
+          </div>
+          <div class="bodycam-sub-line">TF-141 // BODY-04</div>
+        </div>
+      </div>
+
+      <!-- Active Gameplay Tactical HUD -->
+      <section id="cod-hud" aria-label="Tactical HUD" hidden>
+        <!-- 1. Top Bearing Compass -->
+        <header id="cod-compass" aria-label="Bearing compass">
+          <div class="compass-track">
+            <canvas id="cod-compass-canvas" width="460" height="36"></canvas>
+          </div>
+          <div class="compass-caret" aria-hidden="true"></div>
+          <div class="compass-readout">
+            <span id="cod-compass-deg">000°</span>
+          </div>
+        </header>
+
+        <!-- 2. Top-Left Minimal Objective Banner -->
+        <aside id="cod-objective" aria-live="polite">
+          <div class="obj-accent" aria-hidden="true"></div>
+          <div class="obj-body">
+            <div class="obj-mobile-pill" id="cod-obj-mobile-pill">
+              <span class="obj-mobile-phase" id="cod-obj-mobile-phase">PHASE 1</span>
+              <span class="obj-mobile-dot" aria-hidden="true">&middot;</span>
+              <span class="obj-hostiles-pip" aria-hidden="true"></span>
+              <span class="obj-mobile-label">HOSTILES</span>
+              <strong class="obj-mobile-hostiles" id="cod-obj-mobile-hostiles">06</strong>
+            </div>
+            <div class="obj-phase" id="cod-obj-phase">PHASE 1 // COURTYARD BREACH</div>
+            <div class="obj-detail" id="cod-obj-detail">Neutralize perimeter patrol and breach compound</div>
+            <div class="obj-meta">
+              <span class="obj-hostiles-wrap">
+                <span class="obj-hostiles-pip" aria-hidden="true"></span>
+                <span class="obj-meta-label">HOSTILES</span>
+                <strong id="cod-obj-hostiles">06</strong>
+              </span>
+              <span class="obj-meta-sep" aria-hidden="true"></span>
+              <span class="obj-timer" id="cod-obj-timer">00:00</span>
+            </div>
+            <div class="obj-capture" id="cod-capture-wrap" hidden>
+              <div class="obj-capture-head">
+                <span class="obj-capture-label">EXTRACTION LZ HOLD</span>
+                <strong class="obj-capture-pct" id="cod-capture-pct">0%</strong>
+              </div>
+              <div class="obj-capture-track">
+                <div class="obj-capture-fill" id="cod-capture-fill"></div>
+              </div>
+            </div>
+          </div>
+        </aside>
+
+        <!-- Phase Transition Tactical Banner -->
+        <div id="cod-phase-banner" aria-live="assertive" hidden>
+          <div class="phase-banner-rule" aria-hidden="true"></div>
+          <div class="phase-banner-eyebrow">TACTICAL OBJECTIVE UPDATED</div>
+          <div class="phase-banner-title" id="cod-phase-banner-title">PHASE 2 // SAFEHOUSE SWEEP</div>
+          <div class="phase-banner-detail" id="cod-phase-banner-detail">Clear interior floors and neutralize marksmen</div>
+          <div class="phase-banner-rule" aria-hidden="true"></div>
+        </div>
+
+        <!-- 3D-Projected Objective Waypoint -->
+        <div id="cod-waypoint" aria-hidden="true" hidden>
+          <div class="waypoint-arrow" id="cod-waypoint-arrow"></div>
+          <div class="waypoint-diamond">
+            <span class="waypoint-core"></span>
+          </div>
+          <div class="waypoint-dist" id="cod-waypoint-dist">24m</div>
+        </div>
+
+        <!-- Center Combat Reticle, Hitmarker, Damage Arcs, Reload & Prompts -->
+        <div id="cod-center-stage" aria-hidden="true">
+          <!-- Directional Damage Indicator Arcs -->
+          <div id="cod-damage-arcs"></div>
+
+          <!-- Dynamic 4-Tick Crosshair -->
+          <div id="cod-crosshair">
+            <span class="xhair-tick xhair-top" id="cod-xhair-top"></span>
+            <span class="xhair-tick xhair-right" id="cod-xhair-right"></span>
+            <span class="xhair-tick xhair-bottom" id="cod-xhair-bottom"></span>
+            <span class="xhair-tick xhair-left" id="cod-xhair-left"></span>
+            <span class="xhair-dot" id="cod-xhair-dot"></span>
+          </div>
+
+          <!-- Call of Duty X-Hitmarker -->
+          <div id="cod-hitmarker" data-kind="hit">
+            <svg viewBox="0 0 64 64" width="64" height="64" fill="none">
+              <g class="hm-primary" stroke="currentColor" stroke-width="2.8" stroke-linecap="square">
+                <line x1="15.5" y1="15.5" x2="25.5" y2="25.5" />
+                <line x1="48.5" y1="15.5" x2="38.5" y2="25.5" />
+                <line x1="15.5" y1="48.5" x2="25.5" y2="38.5" />
+                <line x1="48.5" y1="48.5" x2="38.5" y2="38.5" />
+              </g>
+              <g class="hm-secondary" stroke="currentColor" stroke-width="2.3" stroke-linecap="square">
+                <line x1="9" y1="9" x2="14.5" y2="14.5" />
+                <line x1="55" y1="9" x2="49.5" y2="14.5" />
+                <line x1="9" y1="55" x2="14.5" y2="49.5" />
+                <line x1="55" y1="55" x2="49.5" y2="49.5" />
+              </g>
+            </svg>
+            <svg class="hm-armor-icon" viewBox="0 0 20 20" width="16" height="16" fill="none">
+              <path
+                d="M5 3.5H15L16.5 6.5V11.2C16.5 14.3 13.7 16.5 10 17.5C6.3 16.5 3.5 14.3 3.5 11.2V6.5L5 3.5Z"
+                stroke="currentColor"
+                stroke-width="1.6"
+              />
+              <path d="M10.5 4.2L8.4 9.5H11.5L9.2 15.5" stroke="currentColor" stroke-width="1.5" />
+            </svg>
+          </div>
+
+          <!-- Reload Progress Micro-Bar -->
+          <div id="cod-reload-bar" hidden>
+            <div class="reload-bar-label">RELOADING</div>
+            <div class="reload-bar-track">
+              <div class="reload-bar-fill" id="cod-reload-fill"></div>
+            </div>
+          </div>
+
+          <!-- Interact Prompt -->
+          <div id="cod-interact-prompt" hidden></div>
+
+          <!-- Score Popups (right of reticle) -->
+          <div id="cod-score-feed"></div>
+        </div>
+
+        <!-- Mid-Left Killfeed -->
+        <div id="cod-killfeed" aria-live="polite"></div>
+
+        <!-- 3. Bottom-Left Tactical Minimap Radar & Vitals -->
+        <aside id="cod-radar-cluster" aria-label="Tactical radar and vitals">
+          <div class="radar-frame">
+            <canvas id="cod-radar-canvas" width="144" height="144"></canvas>
+            <span class="radar-corner rc-tl" aria-hidden="true"></span>
+            <span class="radar-corner rc-tr" aria-hidden="true"></span>
+            <span class="radar-corner rc-bl" aria-hidden="true"></span>
+            <span class="radar-corner rc-br" aria-hidden="true"></span>
+          </div>
+
+          <div class="vitals-block" id="cod-vitals">
+            <!-- 3-Segment Blue Ballistic Armor Plate Bar -->
+            <div class="armor-row">
+              <svg class="armor-plate-icon" viewBox="0 0 18 18" width="14" height="14" aria-hidden="true">
+                <path
+                  d="M4.8 2.2H13.2L15 5.4V11.4C15 13.9 12.6 15.7 9 16.5C5.4 15.7 3 13.9 3 11.4V5.4L4.8 2.2Z"
+                  fill="currentColor"
+                />
+              </svg>
+              <div class="armor-segments" aria-label="Ballistic armor">
+                <div class="armor-seg"><div class="armor-seg-fill" id="cod-armor-seg-0"></div></div>
+                <div class="armor-seg"><div class="armor-seg-fill" id="cod-armor-seg-1"></div></div>
+                <div class="armor-seg"><div class="armor-seg-fill" id="cod-armor-seg-2"></div></div>
+              </div>
+            </div>
+
+            <!-- Crisp White / Crimson Health Bar -->
+            <div class="health-track" aria-label="Health">
+              <div class="health-trail" id="cod-health-trail"></div>
+              <div class="health-fill" id="cod-health-fill"></div>
+            </div>
+
+            <!-- Numeric Vitals & Stance Tag -->
+            <div class="vitals-meta">
+              <div class="vitals-nums">
+                <span class="vitals-hp" id="cod-hp-num">100</span>
+                <span class="vitals-armor-num" id="cod-armor-num">150</span>
+              </div>
+              <div class="stance-badge" id="cod-stance-badge">
+                <span class="stance-pip" aria-hidden="true"></span>
+                <span id="cod-stance-text">STAND</span>
+              </div>
+            </div>
+          </div>
+        </aside>
+
+        <!-- 4. Bottom-Right Weapon & Munitions Cluster -->
+        <aside id="cod-weapon-cluster" aria-label="Weapon and munitions">
+          <div id="cod-reload-hint" hidden>
+            <span class="key-badge">R</span>
+            <span id="cod-reload-hint-text">RELOAD</span>
+          </div>
+
+          <div class="weapon-main-row">
+            <!-- Weapon Silhouette SVG -->
+            <div class="weapon-silhouette-slot" aria-hidden="true">
+              <!-- M4A1 Tactical Carbine -->
+              <svg id="cod-svg-m4a1" class="weapon-svg" viewBox="0 0 184 56" width="144" height="44" fill="currentColor">
+                <!-- SOPMOD Buttstock -->
+                <path d="M5 17H22L28 21V31L20 35H8L5 32V17Z" />
+                <!-- Buffer tube -->
+                <rect x="26" y="18.5" width="16" height="6.5" rx="1" />
+                <!-- Upper & Lower Receiver -->
+                <path d="M42 15.5H88V28.5H72L66 32H48L44 27H42V15.5Z" />
+                <!-- EOTech Holographic Sight -->
+                <path d="M51 9H67L69 11.5V15.5H50V11L51 9Z" opacity="0.92" />
+                <rect x="54" y="10.8" width="9" height="2.6" fill="#090d12" />
+                <!-- Pistol Grip -->
+                <path d="M47 29.5H55L51 46H43L47 29.5Z" />
+                <!-- Trigger Guard -->
+                <path d="M55 31H66V35.5H54" fill="none" stroke="currentColor" stroke-width="1.8" />
+                <!-- Curved 30-rd STANAG Magazine -->
+                <path d="M68 29H81L84.5 47.5L73 49.5L68 29Z" />
+                <!-- Quad-Rail Handguard & Barrel -->
+                <rect x="88" y="16" width="46" height="10.5" rx="1" />
+                <rect x="92" y="14.2" width="38" height="1.8" opacity="0.82" />
+                <!-- Angled / Vertical Foregrip -->
+                <path d="M104 26.5H111L109.5 39H104.5L104 26.5Z" />
+                <!-- Barrel & Tactical Suppressor -->
+                <rect x="134" y="19" width="14" height="4.5" />
+                <rect x="148" y="17.5" width="30" height="7.5" rx="1.5" opacity="0.95" />
+                <!-- Flip-up Front Sight -->
+                <path d="M128 11.5H132L133.5 16H127.5L128 11.5Z" />
+              </svg>
+
+              <!-- M19 Tactical Sidearm -->
+              <svg id="cod-svg-m19" class="weapon-svg" viewBox="0 0 116 56" width="98" height="44" fill="currentColor" hidden>
+                <!-- Slide & Micro Reflex Sight -->
+                <path d="M22 13H92L96 16.5V23.5H20V15.5L22 13Z" />
+                <path d="M28 9.2H39V13H27V10.5L28 9.2Z" opacity="0.9" />
+                <!-- Frame & Underbarrel Rail -->
+                <path d="M23 23.5H88V28H58L52 33H29L23 23.5Z" />
+                <!-- Tactical Weapon Light -->
+                <rect x="64" y="28" width="24" height="6" rx="1.2" opacity="0.88" />
+                <!-- Trigger Guard -->
+                <path d="M44 28.5H57V35.5H42" fill="none" stroke="currentColor" stroke-width="1.9" />
+                <!-- Ergonomic Pistol Grip -->
+                <path d="M28 28.5H43L37.5 49.5H21.5L28 28.5Z" />
+                <!-- Extended Mag Baseplate -->
+                <path d="M20.5 49.5H38.5L39.5 52.5H20L20.5 49.5Z" opacity="0.85" />
+                <!-- Threaded Barrel Tip -->
+                <rect x="96" y="16.5" width="7" height="4.5" rx="0.8" />
+              </svg>
+            </div>
+
+            <!-- Ammo Counters -->
+            <div class="ammo-counter-block">
+              <span class="ammo-mag" id="cod-ammo-mag">30</span>
+              <span class="ammo-sep" aria-hidden="true">/</span>
+              <span class="ammo-reserve" id="cod-ammo-reserve">180</span>
+            </div>
+          </div>
+
+          <div class="weapon-divider" aria-hidden="true"></div>
+
+          <div class="weapon-sub-row">
+            <div class="weapon-id-group">
+              <span class="weapon-name" id="cod-weapon-name">M4A1 TACTICAL</span>
+              <span class="weapon-name-short" id="cod-weapon-short" aria-hidden="true">M4A1</span>
+              <span class="weapon-firemode" id="cod-fire-mode">AUTO</span>
+            </div>
+
+            <div class="munitions-group">
+              <span class="swap-hint" aria-hidden="true">[1/2]</span>
+              <div class="grenade-slot" id="cod-grenade-slot" aria-label="Frag grenades">
+                <svg class="grenade-svg" viewBox="0 0 24 28" width="16" height="19" fill="currentColor" aria-hidden="true">
+                  <rect x="9" y="2" width="6" height="3.2" rx="0.8" />
+                  <path d="M15 3.5C18.2 4.2 19.6 7.5 19 12.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+                  <circle cx="7.4" cy="4.4" r="2.1" fill="none" stroke="currentColor" stroke-width="1.4" />
+                  <ellipse cx="12" cy="16.2" rx="6.8" ry="8.4" />
+                  <line x1="6.4" y1="13.5" x2="17.6" y2="13.5" stroke="#090d12" stroke-width="1.2" />
+                  <line x1="6.4" y1="18.8" x2="17.6" y2="18.8" stroke="#090d12" stroke-width="1.2" />
+                </svg>
+                <span class="grenade-key">G</span>
+                <strong class="grenade-count" id="cod-grenade-count">3</strong>
+              </div>
+            </div>
+          </div>
+        </aside>
+      </section>
+
+      <!-- 6. Cinematic Title Screen Overlay -->
+      <section id="cod-title-overlay" class="cod-overlay" aria-label="Operation Iron Veil briefing">
+        <div class="title-scrim" aria-hidden="true"></div>
+        <div class="title-panel">
+          <div class="title-eyebrow">
+            <span class="eyebrow-bar" aria-hidden="true"></span>
+            <span>TASK FORCE 141 // TIER-1 DIRECT ACTION</span>
+          </div>
+
+          <div class="title-lockup">
+            <div class="title-op">OPERATION</div>
+            <h1 class="title-main">IRON VEIL</h1>
+            <div class="title-sub">ALPHA COMPOUND // TIER-1 TACTICAL RAID</div>
+          </div>
+
+          <p class="title-brief">
+            Infiltrate the rain-slicked safehouse compound, eliminate entrenched hostiles across three tactical phases,
+            and hold the central LZ for extraction.
+          </p>
+
+          <div class="title-cta-row">
+            <button id="cod-btn-deploy" class="cod-btn cod-btn-primary" type="button">
+              <span class="btn-label">DEPLOY TO COMPOUND</span>
+              <span class="btn-chevron" aria-hidden="true">&#9656;</span>
+            </button>
+          </div>
+
+          <div class="cod-settings-grid" aria-label="Deployment settings">
+            <div class="setting-group">
+              <span class="setting-label">GRAPHICS</span>
+              <div class="seg-control" role="group" aria-label="Graphics preset">
+                <button type="button" class="seg-btn" data-setting="quality" data-value="ultra">ULTRA</button>
+                <button type="button" class="seg-btn is-active" data-setting="quality" data-value="high">HIGH</button>
+                <button type="button" class="seg-btn" data-setting="quality" data-value="balanced">BALANCED</button>
+              </div>
+            </div>
+
+            <div class="setting-row-split">
+              <div class="setting-group">
+                <span class="setting-label">CAMERA LENS</span>
+                <div class="seg-control" role="group" aria-label="Camera lens mode">
+                  <button type="button" class="seg-btn is-active" data-setting="bodycam" data-value="off">TACTICAL</button>
+                  <button type="button" class="seg-btn" data-setting="bodycam" data-value="on">BODYCAM</button>
+                </div>
+              </div>
+
+              <div class="setting-group">
+                <span class="setting-label">AUDIO</span>
+                <div class="seg-control" role="group" aria-label="Audio toggle">
+                  <button type="button" class="seg-btn is-active" data-setting="mute" data-value="off">SFX ON</button>
+                  <button type="button" class="seg-btn" data-setting="mute" data-value="on">MUTED</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="controls-legend" aria-label="Controls">
+            <span><kbd>WASD</kbd> Move</span>
+            <span><kbd>SHIFT</kbd> Tac-Sprint</span>
+            <span><kbd>C</kbd> Crouch/Slide</span>
+            <span><kbd>LMB/RMB</kbd> Fire/ADS</span>
+            <span><kbd>R</kbd> Reload</span>
+            <span><kbd>1/2</kbd> Weapon</span>
+            <span><kbd>G</kbd> Frag</span>
+            <span><kbd>I</kbd> Inspect</span>
+            <span><kbd>ESC</kbd> Pause</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7a. Pause Overlay -->
+      <section id="cod-pause-overlay" class="cod-overlay cod-modal-overlay" aria-label="Mission paused" hidden>
+        <div class="modal-frame">
+          <div class="modal-eyebrow">OPERATION IRON VEIL // STANDING BY</div>
+          <h2 class="modal-title">MISSION PAUSED</h2>
+
+          <div class="modal-actions">
+            <button id="cod-btn-resume" class="cod-btn cod-btn-primary" type="button">
+              <span class="btn-label">RESUME OPERATION</span>
+              <span class="btn-chevron" aria-hidden="true">&#9656;</span>
+            </button>
+            <button id="cod-btn-pause-restart" class="cod-btn cod-btn-secondary" type="button">
+              <span class="btn-label">REDEPLOY TO COMPOUND</span>
+            </button>
+          </div>
+
+          <div class="cod-settings-grid modal-settings" aria-label="Pause settings">
+            <div class="setting-group">
+              <span class="setting-label">GRAPHICS</span>
+              <div class="seg-control" role="group" aria-label="Graphics preset">
+                <button type="button" class="seg-btn" data-setting="quality" data-value="ultra">ULTRA</button>
+                <button type="button" class="seg-btn is-active" data-setting="quality" data-value="high">HIGH</button>
+                <button type="button" class="seg-btn" data-setting="quality" data-value="balanced">BALANCED</button>
+              </div>
+            </div>
+
+            <div class="setting-row-split">
+              <div class="setting-group">
+                <span class="setting-label">CAMERA LENS</span>
+                <div class="seg-control" role="group" aria-label="Camera lens mode">
+                  <button type="button" class="seg-btn is-active" data-setting="bodycam" data-value="off">TACTICAL</button>
+                  <button type="button" class="seg-btn" data-setting="bodycam" data-value="on">BODYCAM</button>
+                </div>
+              </div>
+
+              <div class="setting-group">
+                <span class="setting-label">AUDIO</span>
+                <div class="seg-control" role="group" aria-label="Audio toggle">
+                  <button type="button" class="seg-btn is-active" data-setting="mute" data-value="off">SFX ON</button>
+                  <button type="button" class="seg-btn" data-setting="mute" data-value="on">MUTED</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="modal-foot-hint">PRESS <kbd>ESC</kbd> TO RETURN TO COMBAT</div>
+        </div>
+      </section>
+
+      <!-- 7b. After-Action Report Overlay (Victory / KIA) -->
+      <section id="cod-aar-overlay" class="cod-overlay cod-modal-overlay" aria-label="After action report" hidden>
+        <div class="modal-frame aar-frame">
+          <div class="aar-header">
+            <div class="aar-header-copy">
+              <div class="modal-eyebrow" id="cod-aar-eyebrow">AFTER-ACTION REPORT // ALPHA COMPOUND</div>
+              <h2 class="aar-outcome" id="cod-aar-outcome">MISSION ACCOMPLISHED</h2>
+              <div class="aar-sub" id="cod-aar-sub">EXTRACTION CONFIRMED // COMPOUND SECURED</div>
+            </div>
+            <div class="aar-rank-block" aria-label="Mission rank">
+              <span class="aar-rank-label">RANK</span>
+              <strong class="aar-rank-grade" id="cod-aar-rank">S</strong>
+            </div>
+          </div>
+
+          <div class="aar-metrics-strip">
+            <div class="aar-metric">
+              <span class="aar-metric-label">ELIMINATIONS</span>
+              <strong class="aar-metric-val" id="cod-aar-kills">0</strong>
+            </div>
+            <div class="aar-metric">
+              <span class="aar-metric-label">HEADSHOTS</span>
+              <strong class="aar-metric-val" id="cod-aar-headshots">0</strong>
+            </div>
+            <div class="aar-metric">
+              <span class="aar-metric-label">ACCURACY</span>
+              <strong class="aar-metric-val" id="cod-aar-accuracy">0%</strong>
+            </div>
+            <div class="aar-metric">
+              <span class="aar-metric-label">MISSION TIME</span>
+              <strong class="aar-metric-val" id="cod-aar-time">00:00</strong>
+            </div>
+            <div class="aar-metric aar-metric-accent">
+              <span class="aar-metric-label">TACTICAL SCORE</span>
+              <strong class="aar-metric-val" id="cod-aar-score">0</strong>
+            </div>
+          </div>
+
+          <div class="modal-actions aar-actions">
+            <button id="cod-btn-redeploy" class="cod-btn cod-btn-primary" type="button">
+              <span class="btn-label">REDEPLOY</span>
+              <span class="btn-chevron" aria-hidden="true">&#9656;</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Responsive Mobile Touch Controls (coarse pointer / mobile only) -->
+      <div id="touch-controls" aria-label="Touch combat controls">
+        <div id="touch-stick" role="presentation">
+          <div id="touch-knob"></div>
+        </div>
+
+        <div id="touch-actions">
+          <button id="touch-frag-btn" class="touch-btn touch-btn-sm" type="button" aria-label="Throw frag grenade">
+            <svg viewBox="0 0 24 28" width="18" height="21" fill="currentColor" aria-hidden="true">
+              <rect x="9" y="2" width="6" height="3.2" rx="0.8" />
+              <path d="M15 3.5C18.2 4.2 19.6 7.5 19 12.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+              <circle cx="7.4" cy="4.4" r="2.1" fill="none" stroke="currentColor" stroke-width="1.5" />
+              <ellipse cx="12" cy="16.4" rx="6.6" ry="8.1" />
+              <line x1="6.6" y1="13.8" x2="17.4" y2="13.8" stroke="#090d12" stroke-width="1.3" />
+              <line x1="6.6" y1="19" x2="17.4" y2="19" stroke="#090d12" stroke-width="1.3" />
+            </svg>
+            <span class="touch-badge" id="touch-frag-count">3</span>
+          </button>
+
+          <button id="touch-ads-btn" class="touch-btn touch-btn-md" type="button" aria-label="Aim down sights" aria-pressed="false">
+            <svg viewBox="0 0 28 28" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square" aria-hidden="true">
+              <circle cx="14" cy="14" r="8.2" />
+              <line x1="14" y1="2.5" x2="14" y2="7.5" />
+              <line x1="14" y1="20.5" x2="14" y2="25.5" />
+              <line x1="2.5" y1="14" x2="7.5" y2="14" />
+              <line x1="20.5" y1="14" x2="25.5" y2="14" />
+              <circle cx="14" cy="14" r="1.4" fill="currentColor" stroke="none" />
+            </svg>
+          </button>
+
+          <button id="touch-fire-btn" class="touch-btn touch-btn-fire" type="button" aria-label="Fire weapon">
+            <svg viewBox="0 0 36 36" width="32" height="32" fill="none" aria-hidden="true">
+              <!-- Outer tactical crosshair ring -->
+              <circle cx="18" cy="18" r="11.5" stroke="currentColor" stroke-width="1.6" stroke-dasharray="10 8" stroke-dashoffset="5" opacity="0.72" />
+              <line x1="18" y1="3" x2="18" y2="8.5" stroke="currentColor" stroke-width="1.9" stroke-linecap="square" />
+              <line x1="18" y1="27.5" x2="18" y2="33" stroke="currentColor" stroke-width="1.9" stroke-linecap="square" />
+              <line x1="3" y1="18" x2="8.5" y2="18" stroke="currentColor" stroke-width="1.9" stroke-linecap="square" />
+              <line x1="27.5" y1="18" x2="33" y2="18" stroke="currentColor" stroke-width="1.9" stroke-linecap="square" />
+              <!-- Crisp 5.56 projectile glyph -->
+              <path d="M18 10.6C19.8 12.8 20.6 15.2 20.6 17.6V23.8H15.4V17.6C15.4 15.2 16.2 12.8 18 10.6Z" fill="currentColor" />
+              <rect x="15" y="24.6" width="6" height="1.8" rx="0.5" fill="currentColor" />
+            </svg>
+          </button>
+
+          <button id="touch-reload-btn" class="touch-btn touch-btn-sm" type="button" aria-label="Reload weapon">
+            <svg class="touch-reload-svg" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 11a8 8 0 0 0-14.2-4.8L4 8" />
+              <polyline points="4 3.8 4 8 8.2 8" />
+              <path d="M4 13a8 8 0 0 0 14.2 4.8L20 16" />
+              <polyline points="20 20.2 20 16 15.8 16" />
+            </svg>
+          </button>
+
+          <button id="touch-crouch-btn" class="touch-btn touch-btn-sm" type="button" aria-label="Toggle crouch or slide" aria-pressed="false">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true">
+              <circle cx="12" cy="5.5" r="2.2" fill="currentColor" stroke="none" />
+              <path d="M8.5 11.2L12 9.4L15.8 11.4L14.6 15.4L18.2 18.8" />
+              <path d="M11.6 14.8L7.6 16.8L8.4 20.2" />
+            </svg>
+          </button>
+
+          <button id="touch-swap-btn" class="touch-btn touch-btn-sm" type="button" aria-label="Swap weapon">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 9h14l-3.2-3.2" />
+              <path d="M20 15H6l3.2 3.2" />
+            </svg>
+            <span class="touch-subtag" id="touch-swap-tag">M4</span>
+          </button>
+        </div>
+      </div>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
