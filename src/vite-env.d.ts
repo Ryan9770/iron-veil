@@ -34,6 +34,19 @@ interface ThreeGameDiagnostics {
     sensitivity: number;
     rejectedSpikes: number;
   };
+  duel?: {
+    active: boolean;
+    role: string;
+    roomCode: string;
+    connected: boolean;
+    phase: string;
+    roundNumber: number;
+    localScore: number;
+    rivalScore: number;
+    pingMs: number | null;
+    rivalAlive: boolean;
+    rivalPosition: { x: number; y: number; z: number } | null;
+  };
   renderer: {
     calls: number;
     triangles: number;

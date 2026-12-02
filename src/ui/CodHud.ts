@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import {
   COMPOUND_BOUNDS,
+  type DuelHudSnapshot,
   type GameModeState,
   type KillFeedEntry,
   type PlayerHudSnapshot,
@@ -18,6 +19,11 @@ export interface CodHudCallbacks {
   onBodycamToggle: (enabled: boolean) => void;
   onMuteToggle: (muted: boolean) => void;
   onSensitivityChange: (scale: number) => void;
+  onDuelCreate: () => void;
+  onDuelJoin: (roomCode: string) => void;
+  onDuelCancel: () => void;
+  onDuelRematch: () => void;
+  onLeaveToTitle: () => void;
 }
 
 type HitmarkerKind = 'hit' | 'headshot' | 'kill' | 'armor';
@@ -212,6 +218,33 @@ export class CodHud {
   private readonly sensitivitySliders: HTMLInputElement[];
   private readonly sensitivityReadouts: HTMLElement[];
 
+  // 1v1 Duel lobby & live HUD references
+  private readonly modeSoloBtnEl: HTMLButtonElement;
+  private readonly modeDuelBtnEl: HTMLButtonElement;
+  private readonly titleBriefEl: HTMLElement;
+  private readonly soloCtaRowEl: HTMLElement;
+  private readonly duelLobbyEl: HTMLElement;
+  private readonly duelEntryRowEl: HTMLElement;
+  private readonly duelCodeInputEl: HTMLInputElement;
+  private readonly duelStatusCardEl: HTMLElement;
+  private readonly duelRoomBadgeEl: HTMLElement;
+  private readonly duelStatusTextEl: HTMLElement;
+  private readonly duelCopyBtnEl: HTMLButtonElement;
+  private readonly duelScoreboardEl: HTMLElement;
+  private readonly duelYouScoreEl: HTMLElement;
+  private readonly duelRivalScoreEl: HTMLElement;
+  private readonly duelRoundEl: HTMLElement;
+  private readonly duelTargetEl: HTMLElement;
+  private readonly duelPingEl: HTMLElement;
+  private readonly duelCountdownEl: HTMLElement;
+  private readonly duelCountdownLabelEl: HTMLElement;
+  private readonly duelCountdownNumEl: HTMLElement;
+  private readonly objBannerEl: HTMLElement;
+  private readonly pauseRestartBtnEl: HTMLButtonElement;
+  private readonly pauseLeaveBtnEl: HTMLButtonElement;
+  private readonly aarRedeployLabelEl: HTMLElement;
+  private readonly aarMenuBtnEl: HTMLButtonElement;
+
   // Responsive mobile touch controls (optional elements)
   private readonly touchStickEl: HTMLElement | null;
   private readonly touchFireBtnEl: HTMLElement | null;
@@ -231,6 +264,9 @@ export class CodHud {
   private bodycamEnabled = false;
   private muted = false;
   private sensitivityScale = 1.0;
+  private selectedTitleMode: 'solo' | 'duel' = 'solo';
+  private duelLobbyState: DuelHudSnapshot | null = null;
+  private activeSessionDuel = false;
 
   // Pre-allocated vectors (zero per-frame allocations)
   private readonly tmpProj = new THREE.Vector3();
@@ -372,6 +408,32 @@ export class CodHud {
       document.querySelectorAll<HTMLElement>('[data-setting-value="sensitivity"]'),
     );
 
+    this.modeSoloBtnEl = this.requireEl<HTMLButtonElement>('#cod-mode-solo');
+    this.modeDuelBtnEl = this.requireEl<HTMLButtonElement>('#cod-mode-duel');
+    this.titleBriefEl = this.requireEl('#cod-title-brief');
+    this.soloCtaRowEl = this.requireEl('#cod-solo-cta-row');
+    this.duelLobbyEl = this.requireEl('#cod-duel-lobby');
+    this.duelEntryRowEl = this.requireEl('#cod-duel-entry-row');
+    this.duelCodeInputEl = this.requireEl<HTMLInputElement>('#cod-duel-code-input');
+    this.duelStatusCardEl = this.requireEl('#cod-duel-status-card');
+    this.duelRoomBadgeEl = this.requireEl('#cod-duel-room-badge');
+    this.duelStatusTextEl = this.requireEl('#cod-duel-status-text');
+    this.duelCopyBtnEl = this.requireEl<HTMLButtonElement>('#cod-btn-duel-copy');
+    this.duelScoreboardEl = this.requireEl('#cod-duel-scoreboard');
+    this.duelYouScoreEl = this.requireEl('#cod-duel-you-score');
+    this.duelRivalScoreEl = this.requireEl('#cod-duel-rival-score');
+    this.duelRoundEl = this.requireEl('#cod-duel-round');
+    this.duelTargetEl = this.requireEl('#cod-duel-target');
+    this.duelPingEl = this.requireEl('#cod-duel-ping');
+    this.duelCountdownEl = this.requireEl('#cod-duel-countdown');
+    this.duelCountdownLabelEl = this.requireEl('#cod-duel-cd-label');
+    this.duelCountdownNumEl = this.requireEl('#cod-duel-cd-num');
+    this.objBannerEl = this.requireEl('#cod-objective');
+    this.pauseRestartBtnEl = this.requireEl<HTMLButtonElement>('#cod-btn-pause-restart');
+    this.pauseLeaveBtnEl = this.requireEl<HTMLButtonElement>('#cod-btn-pause-leave');
+    this.aarRedeployLabelEl = this.requireEl('#cod-btn-redeploy-label');
+    this.aarMenuBtnEl = this.requireEl<HTMLButtonElement>('#cod-btn-aar-menu');
+
     this.touchStickEl = document.querySelector<HTMLElement>('#touch-stick');
     this.touchFireBtnEl = document.querySelector<HTMLElement>('#touch-fire-btn');
     this.touchAdsBtnEl = document.querySelector<HTMLElement>('#touch-ads-btn');
@@ -427,6 +489,78 @@ export class CodHud {
     }
     for (const readout of this.sensitivityReadouts) {
       readout.textContent = `${formatted}×`;
+    }
+  }
+
+  prefillDuelRoom(code: string): void {
+    this.setSelectedTitleMode('duel');
+    this.duelCodeInputEl.value = code.toUpperCase().slice(0, 8);
+  }
+
+  setDuelLobbyState(snapshot: DuelHudSnapshot | null): void {
+    this.duelLobbyState = snapshot;
+    this.activeSessionDuel = Boolean(snapshot?.active);
+
+    if (!snapshot || !snapshot.active) {
+      this.duelEntryRowEl.hidden = false;
+      this.duelStatusCardEl.hidden = true;
+      this.duelScoreboardEl.hidden = true;
+      this.duelCountdownEl.hidden = true;
+      this.objBannerEl.hidden = false;
+      this.syncPauseAndAarButtons();
+      return;
+    }
+
+    this.setSelectedTitleMode('duel');
+    this.duelEntryRowEl.hidden = true;
+    this.duelStatusCardEl.hidden = false;
+    this.duelRoomBadgeEl.textContent = `ROOM: ${snapshot.roomCode}`;
+    this.duelStatusTextEl.textContent = snapshot.statusText;
+    this.updateDuelHudStrip(snapshot);
+    this.syncPauseAndAarButtons();
+  }
+
+  private setSelectedTitleMode(mode: 'solo' | 'duel'): void {
+    if (this.selectedTitleMode === mode) return;
+    this.selectedTitleMode = mode;
+    const isDuel = mode === 'duel';
+    this.modeSoloBtnEl.classList.toggle('is-active', !isDuel);
+    this.modeDuelBtnEl.classList.toggle('is-active', isDuel);
+    this.soloCtaRowEl.hidden = isDuel;
+    this.duelLobbyEl.hidden = !isDuel;
+    this.titleBriefEl.textContent = isDuel
+      ? 'Serverless P2P 1v1 tactical gunfight. Create a room and share the link or code, then win 5 rounds.'
+      : 'Infiltrate the rain-slicked safehouse compound, eliminate entrenched hostiles across three tactical phases, and hold the central LZ for extraction.';
+  }
+
+  private syncPauseAndAarButtons(): void {
+    this.pauseRestartBtnEl.hidden = this.activeSessionDuel;
+    this.pauseLeaveBtnEl.hidden = !this.activeSessionDuel;
+    this.aarMenuBtnEl.hidden = !this.activeSessionDuel;
+    if (!this.activeSessionDuel) {
+      this.aarRedeployLabelEl.textContent = 'REDEPLOY';
+    } else if (this.duelLobbyState?.rematchPending) {
+      this.aarRedeployLabelEl.textContent = 'WAITING FOR RIVAL...';
+    } else {
+      this.aarRedeployLabelEl.textContent = 'REMATCH';
+    }
+  }
+
+  private updateDuelHudStrip(duel: DuelHudSnapshot): void {
+    this.objBannerEl.hidden = true;
+    this.waypointEl.hidden = true;
+    this.duelScoreboardEl.hidden = false;
+    this.duelYouScoreEl.textContent = String(duel.localScore);
+    this.duelRivalScoreEl.textContent = String(duel.rivalScore);
+    this.duelRoundEl.textContent = `ROUND ${duel.roundNumber}`;
+    this.duelTargetEl.textContent = `FT${duel.maxWins}`;
+    this.duelPingEl.textContent = duel.pingMs !== null ? `${duel.pingMs}ms` : '--ms';
+
+    const showCountdown = duel.phase === 'countdown' && duel.countdownSeconds > 0.05;
+    this.duelCountdownEl.hidden = !showCountdown;
+    if (showCountdown) {
+      this.duelCountdownLabelEl.textContent = `ROUND ${duel.roundNumber} // GET READY`;
+      this.duelCountdownNumEl.textContent = String(Math.max(1, Math.ceil(duel.countdownSeconds)));
     }
   }
 
@@ -682,12 +816,25 @@ export class CodHud {
       }
       this.waypointEl.hidden = true;
       this.crosshairEl.style.opacity = '0';
+      if (snapshot.duel?.active) {
+        this.updateDuelHudStrip(snapshot.duel);
+      } else {
+        this.duelScoreboardEl.hidden = true;
+        this.duelCountdownEl.hidden = true;
+      }
     } else {
       this.renderCompass(snapshot, blips);
-      this.updateObjective(snapshot);
+      if (snapshot.duel?.active) {
+        this.updateDuelHudStrip(snapshot.duel);
+      } else {
+        this.duelScoreboardEl.hidden = true;
+        this.duelCountdownEl.hidden = true;
+        this.objBannerEl.hidden = false;
+        this.updateObjective(snapshot);
+        this.updateWaypoint(snapshot, camera);
+      }
       this.renderRadar(snapshot, blips);
       this.updateCrosshair(snapshot, dt);
-      this.updateWaypoint(snapshot, camera);
     }
 
     this.updateVitals(snapshot, dt);
@@ -743,7 +890,52 @@ export class CodHud {
     this.bindClick(this.requireEl('#cod-btn-deploy'), () => this.callbacks.onDeploy());
     this.bindClick(this.requireEl('#cod-btn-resume'), () => this.callbacks.onResume());
     this.bindClick(this.requireEl('#cod-btn-pause-restart'), () => this.callbacks.onRestart());
-    this.bindClick(this.requireEl('#cod-btn-redeploy'), () => this.callbacks.onRestart());
+    this.bindClick(this.pauseLeaveBtnEl, () => this.callbacks.onLeaveToTitle());
+    this.bindClick(this.aarMenuBtnEl, () => this.callbacks.onLeaveToTitle());
+    this.bindClick(this.requireEl('#cod-btn-redeploy'), () => {
+      if (this.activeSessionDuel) {
+        this.callbacks.onDuelRematch();
+      } else {
+        this.callbacks.onRestart();
+      }
+    });
+
+    this.bindClick(this.modeSoloBtnEl, () => this.setSelectedTitleMode('solo'));
+    this.bindClick(this.modeDuelBtnEl, () => this.setSelectedTitleMode('duel'));
+    this.bindClick(this.requireEl('#cod-btn-duel-create'), () => this.callbacks.onDuelCreate());
+    this.bindClick(this.requireEl('#cod-btn-duel-join'), () =>
+      this.callbacks.onDuelJoin(this.duelCodeInputEl.value),
+    );
+    this.bindClick(this.requireEl('#cod-btn-duel-cancel'), () => this.callbacks.onDuelCancel());
+
+    let copyResetTimer = 0;
+    this.bindClick(this.duelCopyBtnEl, () => {
+      const code = this.duelLobbyState?.roomCode ?? '';
+      if (!code) return;
+      const url = new URL(window.location.href);
+      url.searchParams.set('room', code);
+      void navigator.clipboard?.writeText(url.toString()).catch(() => undefined);
+      this.duelCopyBtnEl.textContent = 'COPIED!';
+      if (copyResetTimer) window.clearTimeout(copyResetTimer);
+      copyResetTimer = window.setTimeout(() => {
+        this.duelCopyBtnEl.textContent = 'COPY INVITE LINK';
+      }, 1500);
+    });
+    this.cleanups.push(() => {
+      if (copyResetTimer) window.clearTimeout(copyResetTimer);
+    });
+
+    const onCodeKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') {
+        event.stopPropagation();
+      }
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        this.callbacks.onDuelJoin(this.duelCodeInputEl.value);
+      }
+    };
+    this.duelCodeInputEl.addEventListener('keydown', onCodeKeyDown);
+    this.cleanups.push(() => this.duelCodeInputEl.removeEventListener('keydown', onCodeKeyDown));
 
     for (const btn of this.settingButtons) {
       const setting = btn.dataset.setting;
@@ -915,6 +1107,7 @@ export class CodHud {
     this.aarOverlayEl.hidden = mode !== 'victory' && mode !== 'kia';
     document.body.classList.toggle('cod-overlay-active', mode !== 'playing');
 
+    this.syncPauseAndAarButtons();
     this.refreshHudVisibility();
   }
 
@@ -1107,31 +1300,33 @@ export class CodHud {
       ctx.fillRect(cssW - 13, baseY - 5, 3, 9);
     }
 
-    // Amber objective diamond pinned on compass bearing
-    const objBearing = bearingDegFromDelta(
-      snapshot.objectiveWorldPos.x - snapshot.position.x,
-      snapshot.objectiveWorldPos.z - snapshot.position.z,
-    );
-    const relObjDeg = clamp(
-      wrap180(objBearing - headingDeg),
-      -(COMPASS_HALF_SPAN_DEG - 6),
-      COMPASS_HALF_SPAN_DEG - 6,
-    );
-    const objX = midX + relObjDeg * pxPerDeg;
+    if (!snapshot.duel?.active) {
+      // Amber objective diamond pinned on compass bearing
+      const objBearing = bearingDegFromDelta(
+        snapshot.objectiveWorldPos.x - snapshot.position.x,
+        snapshot.objectiveWorldPos.z - snapshot.position.z,
+      );
+      const relObjDeg = clamp(
+        wrap180(objBearing - headingDeg),
+        -(COMPASS_HALF_SPAN_DEG - 6),
+        COMPASS_HALF_SPAN_DEG - 6,
+      );
+      const objX = midX + relObjDeg * pxPerDeg;
 
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.95)';
-    ctx.shadowBlur = 4;
-    ctx.fillStyle = '#f2b84b';
-    ctx.strokeStyle = '#090d12';
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.moveTo(objX, baseY - 5.5);
-    ctx.lineTo(objX + 5.5, baseY);
-    ctx.lineTo(objX, baseY + 5.5);
-    ctx.lineTo(objX - 5.5, baseY);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.95)';
+      ctx.shadowBlur = 4;
+      ctx.fillStyle = '#f2b84b';
+      ctx.strokeStyle = '#090d12';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(objX, baseY - 5.5);
+      ctx.lineTo(objX + 5.5, baseY);
+      ctx.lineTo(objX, baseY + 5.5);
+      ctx.lineTo(objX - 5.5, baseY);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
 
     ctx.restore();
   }
@@ -1326,28 +1521,30 @@ export class CodHud {
       return [cx + clamp(lx, -maxEdge, maxEdge), cy + clamp(ly, -maxEdge, maxEdge)];
     };
 
-    // Objective pulsing ring + amber diamond
-    const [objLx, objLy] = projectLocal(snapshot.objectiveWorldPos.x, snapshot.objectiveWorldPos.z);
-    const [objClampedX, objClampedY] = clampToRadar(objLx, objLy);
-    const objPulse = (this.hudTime * 1.1) % 1;
+    if (!snapshot.duel?.active) {
+      // Objective pulsing ring + amber diamond
+      const [objLx, objLy] = projectLocal(snapshot.objectiveWorldPos.x, snapshot.objectiveWorldPos.z);
+      const [objClampedX, objClampedY] = clampToRadar(objLx, objLy);
+      const objPulse = (this.hudTime * 1.1) % 1;
 
-    ctx.strokeStyle = `rgba(242, 184, 75, ${((1 - objPulse) * 0.75).toFixed(2)})`;
-    ctx.lineWidth = 1.4;
-    ctx.beginPath();
-    ctx.arc(objClampedX, objClampedY, 4 + objPulse * 8.5, 0, Math.PI * 2);
-    ctx.stroke();
+      ctx.strokeStyle = `rgba(242, 184, 75, ${((1 - objPulse) * 0.75).toFixed(2)})`;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(objClampedX, objClampedY, 4 + objPulse * 8.5, 0, Math.PI * 2);
+      ctx.stroke();
 
-    ctx.fillStyle = '#f2b84b';
-    ctx.strokeStyle = '#090d12';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(objClampedX, objClampedY - 4.2);
-    ctx.lineTo(objClampedX + 4.2, objClampedY);
-    ctx.lineTo(objClampedX, objClampedY + 4.2);
-    ctx.lineTo(objClampedX - 4.2, objClampedY);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
+      ctx.fillStyle = '#f2b84b';
+      ctx.strokeStyle = '#090d12';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(objClampedX, objClampedY - 4.2);
+      ctx.lineTo(objClampedX + 4.2, objClampedY);
+      ctx.lineTo(objClampedX, objClampedY + 4.2);
+      ctx.lineTo(objClampedX - 4.2, objClampedY);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
 
     // Tactical Blips (barrels, pickups, enemies)
     for (let i = 0; i < blips.length; i++) {
@@ -1933,10 +2130,17 @@ export class CodHud {
     this.aarOverlayEl.classList.toggle('aar-victory', isVictory);
     this.aarOverlayEl.classList.toggle('aar-kia', !isVictory);
 
-    this.aarOutcomeEl.textContent = isVictory ? 'MISSION ACCOMPLISHED' : 'KILLED IN ACTION';
-    this.aarSubEl.textContent = isVictory
-      ? 'EXTRACTION CONFIRMED // ALL HOSTILES NEUTRALIZED'
-      : 'OPERATOR DOWN // EXTRACTION ABORTED';
+    if (snapshot.duel?.active) {
+      this.aarOutcomeEl.textContent = isVictory ? 'DUEL VICTORY' : 'DUEL DEFEAT';
+      this.aarSubEl.textContent = `FINAL SCORE ${snapshot.duel.localScore} — ${snapshot.duel.rivalScore} // FIRST TO ${snapshot.duel.maxWins}`;
+    } else {
+      this.aarOutcomeEl.textContent = isVictory ? 'MISSION ACCOMPLISHED' : 'KILLED IN ACTION';
+      this.aarSubEl.textContent = isVictory
+        ? 'EXTRACTION CONFIRMED // ALL HOSTILES NEUTRALIZED'
+        : 'OPERATOR DOWN // EXTRACTION ABORTED';
+    }
+
+    this.syncPauseAndAarButtons();
 
     const accuracy =
       snapshot.shotsFired > 0

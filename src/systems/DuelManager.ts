@@ -1,0 +1,662 @@
+import * as THREE from 'three';
+import type { EventBus } from '../core/EventBus';
+import { RemotePlayer } from '../entities/RemotePlayer';
+import {
+  DUEL_COUNTDOWN_SECONDS,
+  DUEL_ROUND_OVER_SECONDS,
+  DUEL_STATE_SEND_HZ,
+  DUEL_WIN_TARGET,
+  type DuelEventMessage,
+  type DuelPhase,
+  type DuelPingPayload,
+  type DuelRole,
+  type DuelRoundSyncPayload,
+  type DuelStance,
+  type DuelStatePayload,
+} from '../net/DuelProtocol';
+import { createDuelTransport, type DuelTransport } from '../net/DuelTransport';
+import type { DuelHudSnapshot, RadarBlip, WeaponId } from '../types/contracts';
+
+export interface DuelLocalStateInput {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+  stance: DuelStance;
+  weaponId: WeaponId;
+  adsAlpha: number;
+  alive: boolean;
+  hp: number;
+  armor: number;
+}
+
+export interface DuelManagerCallbacks {
+  onStartRound: (spawnPos: THREE.Vector3, spawnYaw: number, roundNumber: number) => void;
+  onRoundEnded: (localWon: boolean, reason: string) => void;
+  onMatchFinished: (localWon: boolean) => void;
+  onApplyIncomingDamage: (
+    damage: number,
+    attackerPos: THREE.Vector3,
+    hitZone: 'head' | 'torso' | 'limb',
+    weaponName: string,
+    explosive: boolean,
+  ) => { hp: number; armor: number; killed: boolean; headshot: boolean };
+  onRemoteGrenade: (origin: THREE.Vector3, velocity: THREE.Vector3) => void;
+  onRemotePropDestroyed: (id: string) => void;
+  onStatusChanged: (snapshot: DuelHudSnapshot) => void;
+}
+
+const DUEL_SPAWNS: ReadonlyArray<{ pos: THREE.Vector3; yaw: number }> = [
+  // Spawn 0: South Courtyard facing North (-Z)
+  { pos: new THREE.Vector3(0, 0, 18.5), yaw: 0 },
+  // Spawn 1: North Safehouse Ground Floor facing South (+Z)
+  { pos: new THREE.Vector3(0, 0.28, -14.6), yaw: Math.PI },
+];
+
+const STATE_SEND_INTERVAL_S = 1 / DUEL_STATE_SEND_HZ;
+const PING_INTERVAL_S = 2.0;
+
+export class DuelManager {
+  readonly roomCode: string;
+  role: DuelRole;
+  phase: DuelPhase = 'waiting';
+  roundNumber = 1;
+  hostScore = 0;
+  guestScore = 0;
+  countdownRemaining = 0;
+  roundOverTimer = 0;
+  hostSpawnIndex: 0 | 1 = 0;
+  pingMs: number | null = null;
+  connected = false;
+  localRematchReady = false;
+  remoteRematchReady = false;
+  statusText = 'WAITING FOR RIVAL...';
+
+  readonly remotePlayer: RemotePlayer;
+
+  private readonly scene: THREE.Scene;
+  private readonly events: EventBus;
+  private readonly callbacks: DuelManagerCallbacks;
+  private readonly transport: DuelTransport;
+
+  private remotePeerId: string | null = null;
+  private helloReceived = false;
+  private disposed = false;
+
+  private stateSendAccum = 0;
+  private stateSeq = 0;
+  private fireSeq = 0;
+  private shotSeq = 0;
+  private lastRemoteShotSeq = 0;
+  private pingAccum = 0;
+  private pingSeq = 0;
+  private readonly pendingPings = new Map<number, number>();
+  private roundResolved = false;
+
+  constructor(
+    scene: THREE.Scene,
+    events: EventBus,
+    roomCode: string,
+    initialRole: DuelRole,
+    callbacks: DuelManagerCallbacks,
+  ) {
+    this.scene = scene;
+    this.events = events;
+    this.roomCode = roomCode;
+    this.role = initialRole;
+    this.callbacks = callbacks;
+    this.statusText =
+      initialRole === 'host'
+        ? `ROOM ${roomCode} // WAITING FOR RIVAL`
+        : `CONNECTING TO ${roomCode}...`;
+
+    this.remotePlayer = new RemotePlayer();
+    this.scene.add(this.remotePlayer.group);
+
+    this.transport = createDuelTransport(roomCode, {
+      onPeerConnected: (peerId) => this.handlePeerConnected(peerId),
+      onPeerDisconnected: (peerId) => this.handlePeerDisconnected(peerId),
+      onState: (payload) => this.handleRemoteState(payload),
+      onEvent: (msg) => this.handleRemoteEvent(msg),
+      onPing: (payload) => this.handlePing(payload),
+      onError: (msg) => this.handleTransportError(msg),
+    });
+
+    this.notifyStatus();
+  }
+
+  getRemoteHitMeshes(): THREE.Object3D[] {
+    return this.remotePlayer.getHitMeshes();
+  }
+
+  getRadarBlips(): RadarBlip[] {
+    if (!this.connected || !this.remotePlayer.alive || this.remotePlayer.firingTimer <= 0) {
+      return [];
+    }
+    const pos = this.remotePlayer.group.position;
+    return [
+      {
+        id: 'duel-rival',
+        x: pos.x,
+        z: pos.z,
+        role: 'rifleman',
+        alerted: true,
+        firingTimer: this.remotePlayer.firingTimer,
+      },
+    ];
+  }
+
+  getLocalScore(): number {
+    return this.role === 'host' ? this.hostScore : this.guestScore;
+  }
+
+  getRivalScore(): number {
+    return this.role === 'host' ? this.guestScore : this.hostScore;
+  }
+
+  getSpawnForRole(role: DuelRole, hostSpawnIdx: 0 | 1): { pos: THREE.Vector3; yaw: number } {
+    const idx = role === 'host' ? hostSpawnIdx : ((1 - hostSpawnIdx) as 0 | 1);
+    const s = DUEL_SPAWNS[idx];
+    return { pos: s.pos.clone(), yaw: s.yaw };
+  }
+
+  getSnapshot(): DuelHudSnapshot {
+    return {
+      active: !this.disposed,
+      role: this.role,
+      roomCode: this.roomCode,
+      phase: this.phase,
+      roundNumber: this.roundNumber,
+      localScore: this.getLocalScore(),
+      rivalScore: this.getRivalScore(),
+      maxWins: DUEL_WIN_TARGET,
+      countdownSeconds: Math.max(0, this.countdownRemaining),
+      pingMs: this.pingMs,
+      connected: this.connected,
+      statusText: this.statusText,
+      rematchPending: this.localRematchReady,
+    };
+  }
+
+  update(delta: number, elapsed: number, localState: DuelLocalStateInput, reducedMotion: boolean): void {
+    if (this.disposed) return;
+    const dt = Math.min(Math.max(delta, 0), 0.05);
+
+    this.remotePlayer.update(dt, elapsed, reducedMotion);
+
+    if (!this.connected) return;
+
+    // Periodic RTT Ping
+    this.pingAccum += dt;
+    if (this.pingAccum >= PING_INTERVAL_S) {
+      this.pingAccum = 0;
+      const id = ++this.pingSeq;
+      this.pendingPings.set(id, performance.now());
+      if (this.pendingPings.size > 16) {
+        const firstKey = this.pendingPings.keys().next().value;
+        if (firstKey !== undefined) this.pendingPings.delete(firstKey);
+      }
+      this.transport.sendPing({ id, sentAt: performance.now(), isPong: false });
+    }
+
+    // Host-authoritative round phase timers
+    if (this.role === 'host') {
+      if (this.phase === 'countdown') {
+        this.countdownRemaining = Math.max(0, this.countdownRemaining - dt);
+        if (this.countdownRemaining <= 0) {
+          this.phase = 'live';
+          this.statusText = `ROUND ${this.roundNumber} // FIGHT`;
+          this.broadcastRoundSync('live', null);
+          this.notifyStatus();
+        }
+      } else if (this.phase === 'round_over') {
+        this.roundOverTimer = Math.max(0, this.roundOverTimer - dt);
+        if (this.roundOverTimer <= 0) {
+          this.hostStartNextRound();
+        }
+      }
+    } else if (this.phase === 'countdown') {
+      this.countdownRemaining = Math.max(0, this.countdownRemaining - dt);
+    }
+
+    // Stream local state at 25Hz during active rounds
+    if (this.phase === 'countdown' || this.phase === 'live' || this.phase === 'round_over') {
+      this.stateSendAccum += dt;
+      if (this.stateSendAccum >= STATE_SEND_INTERVAL_S) {
+        this.stateSendAccum = 0;
+        this.transport.sendState({
+          seq: ++this.stateSeq,
+          t: performance.now(),
+          x: localState.x,
+          y: localState.y,
+          z: localState.z,
+          yaw: localState.yaw,
+          pitch: localState.pitch,
+          stance: localState.stance,
+          weaponId: localState.weaponId,
+          adsAlpha: localState.adsAlpha,
+          alive: localState.alive,
+          hp: Math.round(localState.hp),
+          armor: Math.round(localState.armor),
+        });
+      }
+    }
+  }
+
+  broadcastFire(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    muzzlePos: THREE.Vector3,
+    weaponId: WeaponId,
+  ): void {
+    if (this.disposed || !this.connected || this.phase !== 'live') return;
+    this.transport.sendEvent({
+      type: 'fire',
+      seq: ++this.fireSeq,
+      ox: origin.x,
+      oy: origin.y,
+      oz: origin.z,
+      dx: dir.x,
+      dy: dir.y,
+      dz: dir.z,
+      mx: muzzlePos.x,
+      my: muzzlePos.y,
+      mz: muzzlePos.z,
+      weaponId,
+    });
+  }
+
+  reportLocalHit(
+    damage: number,
+    hitZone: 'head' | 'torso' | 'limb',
+    weaponName: string,
+    attackerPos: THREE.Vector3,
+    explosive = false,
+  ): void {
+    if (this.disposed || !this.connected || this.phase !== 'live' || !this.remotePlayer.alive) return;
+
+    const headshot = hitZone === 'head' && !explosive;
+    this.remotePlayer.triggerHitFlinch(headshot);
+    this.events.emit('hitmarker', { kind: headshot ? 'headshot' : 'hit' });
+
+    this.transport.sendEvent({
+      type: 'hit',
+      shotSeq: ++this.shotSeq,
+      damage,
+      hitZone,
+      weaponName,
+      ax: attackerPos.x,
+      ay: attackerPos.y,
+      az: attackerPos.z,
+      explosive,
+    });
+  }
+
+  reportLocalSelfDeath(weaponName: string, explosive: boolean): void {
+    if (this.disposed || !this.connected || this.phase !== 'live') return;
+
+    if (this.role === 'host') {
+      this.resolveRoundWin('guest', weaponName, false, explosive);
+    } else {
+      this.transport.sendEvent({
+        type: 'selfDeath',
+        weaponName,
+        explosive,
+      });
+    }
+  }
+
+  broadcastGrenade(origin: THREE.Vector3, velocity: THREE.Vector3): void {
+    if (this.disposed || !this.connected || this.phase !== 'live') return;
+    this.transport.sendEvent({
+      type: 'grenade',
+      ox: origin.x,
+      oy: origin.y,
+      oz: origin.z,
+      vx: velocity.x,
+      vy: velocity.y,
+      vz: velocity.z,
+    });
+  }
+
+  broadcastPropDestroyed(id: string): void {
+    if (this.disposed || !this.connected) return;
+    this.transport.sendEvent({
+      type: 'propDestroy',
+      id,
+    });
+  }
+
+  requestRematch(): void {
+    if (this.disposed || !this.connected || this.phase !== 'match_over') return;
+    this.localRematchReady = true;
+    this.statusText = this.remoteRematchReady
+      ? 'STARTING REMATCH...'
+      : 'WAITING FOR RIVAL REMATCH...';
+    this.transport.sendEvent({ type: 'rematch', ready: true });
+    this.notifyStatus();
+
+    if (this.role === 'host' && this.remoteRematchReady) {
+      this.hostStartRematch();
+    }
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.pendingPings.clear();
+    this.transport.dispose();
+    this.scene.remove(this.remotePlayer.group);
+    this.remotePlayer.dispose();
+  }
+
+  private handlePeerConnected(peerId: string): void {
+    if (this.disposed) return;
+    this.remotePeerId = peerId;
+    this.connected = true;
+    this.statusText = 'PEER CONNECTED // HANDSHAKING';
+    this.transport.sendEvent({
+      type: 'hello',
+      peerId: this.transport.localPeerId,
+      roleHint: this.role,
+      callsign: 'GHOST-1',
+    });
+    this.notifyStatus();
+  }
+
+  private handlePeerDisconnected(peerId: string): void {
+    if (this.disposed || this.remotePeerId !== peerId) return;
+    this.connected = false;
+    this.remotePeerId = null;
+    this.phase = 'disconnected';
+    this.statusText = 'RIVAL DISCONNECTED';
+    this.remotePlayer.setVisible(false);
+    this.notifyStatus();
+  }
+
+  private handleTransportError(message: string): void {
+    if (this.disposed || this.connected) return;
+    this.statusText = `CONNECTION ISSUE: ${message}`;
+    this.notifyStatus();
+  }
+
+  private handleRemoteState(payload: DuelStatePayload): void {
+    if (this.disposed) return;
+    this.remotePlayer.pushState(payload);
+  }
+
+  private handlePing(payload: DuelPingPayload): void {
+    if (this.disposed) return;
+    if (!payload.isPong) {
+      this.transport.sendPing({ id: payload.id, sentAt: payload.sentAt, isPong: true });
+      return;
+    }
+    const sent = this.pendingPings.get(payload.id);
+    if (sent !== undefined) {
+      this.pendingPings.delete(payload.id);
+      const rtt = Math.max(1, Math.round(performance.now() - sent));
+      this.pingMs = this.pingMs === null ? rtt : Math.round(this.pingMs * 0.6 + rtt * 0.4);
+    }
+  }
+
+  private handleRemoteEvent(msg: DuelEventMessage): void {
+    if (this.disposed) return;
+
+    switch (msg.type) {
+      case 'hello': {
+        if (this.helloReceived) return;
+        this.helloReceived = true;
+
+        // Deterministic host tie-breaker if both sides joined with identical roleHint
+        if (msg.roleHint === this.role) {
+          this.role = this.transport.localPeerId < msg.peerId ? 'host' : 'guest';
+        }
+
+        if (this.role === 'host') {
+          this.hostScore = 0;
+          this.guestScore = 0;
+          this.roundNumber = 1;
+          this.hostStartRound(1);
+        } else {
+          this.statusText = 'CONNECTED // SYNCING MATCH';
+          this.notifyStatus();
+        }
+        break;
+      }
+
+      case 'roundSync': {
+        if (this.role === 'host') return;
+        this.applyRemoteRoundSync(msg);
+        break;
+      }
+
+      case 'fire': {
+        if (this.phase !== 'live' || !this.remotePlayer.alive) break;
+        this.remotePlayer.triggerFireFlash();
+        const origin = new THREE.Vector3(msg.ox, msg.oy, msg.oz);
+        const dir = new THREE.Vector3(msg.dx, msg.dy, msg.dz).normalize();
+        const target = origin.clone().addScaledVector(dir, 46);
+        const muzzleWorld = this.remotePlayer.getMuzzleWorldPosition(new THREE.Vector3());
+        this.events.emit('enemy:fire', {
+          origin: muzzleWorld,
+          target,
+          role: 'rifleman',
+        });
+        break;
+      }
+
+      case 'hit': {
+        if (this.phase !== 'live') break;
+        if (msg.shotSeq <= this.lastRemoteShotSeq) break;
+        this.lastRemoteShotSeq = msg.shotSeq;
+
+        const safeDamage = Math.min(120, Math.max(0, msg.damage));
+        const attackerPos = new THREE.Vector3(msg.ax, msg.ay, msg.az);
+        const res = this.callbacks.onApplyIncomingDamage(
+          safeDamage,
+          attackerPos,
+          msg.hitZone,
+          msg.weaponName,
+          Boolean(msg.explosive),
+        );
+
+        this.transport.sendEvent({
+          type: 'hitAck',
+          shotSeq: msg.shotSeq,
+          hp: res.hp,
+          armor: res.armor,
+          killed: res.killed,
+          headshot: res.headshot,
+          explosive: Boolean(msg.explosive),
+          weaponName: msg.weaponName,
+        });
+
+        if (res.killed && this.role === 'host') {
+          this.resolveRoundWin('guest', msg.weaponName, res.headshot, Boolean(msg.explosive));
+        }
+        break;
+      }
+
+      case 'hitAck': {
+        this.remotePlayer.hp = msg.hp;
+        this.remotePlayer.armor = msg.armor;
+        if (msg.killed) {
+          this.remotePlayer.triggerDeath();
+          this.events.emit('hitmarker', { kind: 'kill' });
+          if (this.role === 'host') {
+            this.resolveRoundWin('host', msg.weaponName, msg.headshot, Boolean(msg.explosive));
+          }
+        }
+        break;
+      }
+
+      case 'selfDeath': {
+        if (this.role === 'host' && this.phase === 'live') {
+          this.resolveRoundWin('host', msg.weaponName, false, msg.explosive);
+        }
+        break;
+      }
+
+      case 'grenade': {
+        if (this.phase !== 'live') break;
+        this.callbacks.onRemoteGrenade(
+          new THREE.Vector3(msg.ox, msg.oy, msg.oz),
+          new THREE.Vector3(msg.vx, msg.vy, msg.vz),
+        );
+        break;
+      }
+
+      case 'propDestroy': {
+        this.callbacks.onRemotePropDestroyed(msg.id);
+        break;
+      }
+
+      case 'rematch': {
+        this.remoteRematchReady = msg.ready;
+        if (this.role === 'host' && this.localRematchReady && this.remoteRematchReady) {
+          this.hostStartRematch();
+        } else {
+          this.statusText = 'RIVAL WANTS REMATCH';
+          this.notifyStatus();
+        }
+        break;
+      }
+    }
+  }
+
+  private hostStartRound(roundNum: number): void {
+    this.roundNumber = roundNum;
+    this.hostSpawnIndex = ((roundNum - 1) % 2) as 0 | 1;
+    this.phase = 'countdown';
+    this.countdownRemaining = DUEL_COUNTDOWN_SECONDS;
+    this.roundResolved = false;
+    this.localRematchReady = false;
+    this.remoteRematchReady = false;
+    this.statusText = `ROUND ${roundNum} // GET READY`;
+
+    this.beginLocalRound(roundNum, this.hostSpawnIndex);
+    this.broadcastRoundSync('countdown', null);
+    this.notifyStatus();
+  }
+
+  private hostStartNextRound(): void {
+    this.hostStartRound(this.roundNumber + 1);
+  }
+
+  private hostStartRematch(): void {
+    this.hostScore = 0;
+    this.guestScore = 0;
+    this.hostStartRound(1);
+  }
+
+  private beginLocalRound(roundNum: number, hostSpawnIdx: 0 | 1): void {
+    const localSpawn = this.getSpawnForRole(this.role, hostSpawnIdx);
+    const rivalRole: DuelRole = this.role === 'host' ? 'guest' : 'host';
+    const rivalSpawn = this.getSpawnForRole(rivalRole, hostSpawnIdx);
+
+    this.remotePlayer.resetForRound(rivalSpawn.pos, rivalSpawn.yaw);
+    this.callbacks.onStartRound(localSpawn.pos, localSpawn.yaw, roundNum);
+  }
+
+  private resolveRoundWin(
+    winner: DuelRole,
+    weaponName: string,
+    headshot: boolean,
+    explosive: boolean,
+  ): void {
+    if (this.roundResolved || this.phase !== 'live') return;
+    this.roundResolved = true;
+
+    if (winner === 'host') this.hostScore += 1;
+    else this.guestScore += 1;
+
+    const localWonRound = winner === this.role;
+    const matchOver = this.hostScore >= DUEL_WIN_TARGET || this.guestScore >= DUEL_WIN_TARGET;
+
+    this.events.emit('killfeed:add', {
+      killer: localWonRound ? 'GHOST-1' : 'RIVAL',
+      victim: localWonRound ? 'RIVAL' : 'GHOST-1',
+      weapon: weaponName,
+      headshot,
+      explosive,
+    });
+
+    if (matchOver) {
+      this.phase = 'match_over';
+      this.statusText = localWonRound ? 'DUEL VICTORY' : 'DUEL DEFEAT';
+      this.broadcastRoundSync('match_over', winner, weaponName);
+      this.notifyStatus();
+      this.callbacks.onMatchFinished(localWonRound);
+    } else {
+      this.phase = 'round_over';
+      this.roundOverTimer = DUEL_ROUND_OVER_SECONDS;
+      this.statusText = localWonRound ? 'ROUND WON' : 'ROUND LOST';
+      this.broadcastRoundSync('round_over', winner, weaponName);
+      this.notifyStatus();
+      this.callbacks.onRoundEnded(localWonRound, weaponName);
+    }
+  }
+
+  private broadcastRoundSync(
+    phase: DuelRoundSyncPayload['phase'],
+    winner: DuelRole | 'draw' | null,
+    reason?: string,
+  ): void {
+    this.transport.sendEvent({
+      type: 'roundSync',
+      phase,
+      roundNumber: this.roundNumber,
+      hostScore: this.hostScore,
+      guestScore: this.guestScore,
+      countdownRemaining: this.countdownRemaining,
+      winner,
+      hostSpawnIndex: this.hostSpawnIndex,
+      reason,
+    });
+  }
+
+  private applyRemoteRoundSync(sync: DuelRoundSyncPayload): void {
+    const prevPhase = this.phase;
+    this.phase = sync.phase;
+    this.roundNumber = sync.roundNumber;
+    this.hostScore = sync.hostScore;
+    this.guestScore = sync.guestScore;
+    this.countdownRemaining = sync.countdownRemaining;
+    this.hostSpawnIndex = sync.hostSpawnIndex;
+
+    if (sync.phase === 'countdown' && prevPhase !== 'countdown') {
+      this.localRematchReady = false;
+      this.remoteRematchReady = false;
+      this.statusText = `ROUND ${sync.roundNumber} // GET READY`;
+      this.beginLocalRound(sync.roundNumber, sync.hostSpawnIndex);
+    } else if (sync.phase === 'live') {
+      this.statusText = `ROUND ${sync.roundNumber} // FIGHT`;
+    } else if (sync.phase === 'round_over') {
+      const localWon = sync.winner === this.role;
+      this.statusText = localWon ? 'ROUND WON' : 'ROUND LOST';
+      if (prevPhase !== 'round_over') {
+        this.events.emit('killfeed:add', {
+          killer: localWon ? 'GHOST-1' : 'RIVAL',
+          victim: localWon ? 'RIVAL' : 'GHOST-1',
+          weapon: sync.reason ?? 'M4A1 TACTICAL',
+          headshot: false,
+          explosive: false,
+        });
+        this.callbacks.onRoundEnded(localWon, sync.reason ?? '');
+      }
+    } else if (sync.phase === 'match_over') {
+      const localWon = sync.winner === this.role;
+      this.statusText = localWon ? 'DUEL VICTORY' : 'DUEL DEFEAT';
+      if (prevPhase !== 'match_over') {
+        this.callbacks.onMatchFinished(localWon);
+      }
+    }
+
+    this.notifyStatus();
+  }
+
+  private notifyStatus(): void {
+    this.callbacks.onStatusChanged(this.getSnapshot());
+  }
+}

@@ -1447,6 +1447,115 @@ function getRoleClusterGeometries(role: EnemyRole): RoleClusterGeometries {
   return bundle;
 }
 
+export interface SharedOperatorRig {
+  rigRoot: THREE.Group;
+  pelvisGroup: THREE.Group;
+  torsoPivot: THREE.Group;
+  headPivot: THREE.Group;
+  headCenterAnchor: THREE.Object3D;
+  weaponArmPivot: THREE.Group;
+  leftLegPivot: THREE.Group;
+  rightLegPivot: THREE.Group;
+  muzzleAnchor: THREE.Object3D;
+  muzzleFlashMesh: THREE.Mesh;
+  hitMeshes: THREE.Object3D[];
+}
+
+export function createSharedOperatorRig(
+  role: EnemyRole,
+  entityTag: Record<string, unknown>,
+): SharedOperatorRig {
+  const cfg = ROLE_CONFIGS[role];
+  const cache = getEnemyAssetCache();
+  const geos = getRoleClusterGeometries(role);
+
+  const rigRoot = new THREE.Group();
+  rigRoot.scale.set(cfg.scaleX, cfg.scaleY, cfg.scaleZ);
+
+  const pelvisGroup = new THREE.Group();
+  pelvisGroup.position.set(0, 0.885, 0);
+  rigRoot.add(pelvisGroup);
+
+  const hitMeshes: THREE.Object3D[] = [];
+  const makeCluster = (
+    geometry: THREE.BufferGeometry,
+    material: THREE.Material,
+    hitZone: HitZone,
+    surface: SurfaceMaterialType,
+  ): THREE.Mesh => {
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    mesh.userData = {
+      ...entityTag,
+      hitZone,
+      surface,
+    };
+    hitMeshes.push(mesh);
+    return mesh;
+  };
+
+  const torsoPivot = new THREE.Group();
+  torsoPivot.position.set(0, 0.04, 0);
+  pelvisGroup.add(torsoPivot);
+  torsoPivot.add(makeCluster(geos.torso, cache.torsoMat, 'torso', 'armor'));
+
+  const headPivot = new THREE.Group();
+  headPivot.position.set(0, 0.5, 0.01);
+  torsoPivot.add(headPivot);
+  headPivot.add(makeCluster(geos.head, cache.headMat, 'head', 'armor'));
+
+  const headCenterAnchor = new THREE.Object3D();
+  headCenterAnchor.position.set(0, 0.15, 0.01);
+  headPivot.add(headCenterAnchor);
+
+  const weaponArmPivot = new THREE.Group();
+  weaponArmPivot.position.set(0, 0.4, 0.04);
+  torsoPivot.add(weaponArmPivot);
+  weaponArmPivot.add(
+    makeCluster(
+      geos.armWeapon,
+      cache.armWeaponMat,
+      'limb',
+      role === 'breacher' ? 'armor' : 'flesh',
+    ),
+  );
+
+  const muzzleAnchor = new THREE.Object3D();
+  muzzleAnchor.position.copy(geos.muzzleLocalPos);
+  weaponArmPivot.add(muzzleAnchor);
+
+  const muzzleFlashMesh = new THREE.Mesh(cache.muzzleFlashGeo, cache.muzzleFlashMat);
+  muzzleFlashMesh.visible = false;
+  muzzleFlashMesh.castShadow = false;
+  muzzleFlashMesh.receiveShadow = false;
+  muzzleAnchor.add(muzzleFlashMesh);
+
+  const leftLegPivot = new THREE.Group();
+  leftLegPivot.position.set(0.11, -0.02, 0);
+  leftLegPivot.add(makeCluster(geos.legLeft, cache.legMat, 'limb', 'flesh'));
+  pelvisGroup.add(leftLegPivot);
+
+  const rightLegPivot = new THREE.Group();
+  rightLegPivot.position.set(-0.11, -0.02, 0);
+  rightLegPivot.add(makeCluster(geos.legRight, cache.legMat, 'limb', 'flesh'));
+  pelvisGroup.add(rightLegPivot);
+
+  return {
+    rigRoot,
+    pelvisGroup,
+    torsoPivot,
+    headPivot,
+    headCenterAnchor,
+    weaponArmPivot,
+    leftLegPivot,
+    rightLegPivot,
+    muzzleAnchor,
+    muzzleFlashMesh,
+    hitMeshes,
+  };
+}
+
 // ============================================================================
 // EnemyUnit — Grounded Tier-1 PMC Combatant (5 Draw Calls, Exact Hitboxes!)
 // ============================================================================

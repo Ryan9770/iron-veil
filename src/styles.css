@@ -1363,7 +1363,7 @@ body {
   width: min(468px, 100%);
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 14px;
 }
 
 .title-eyebrow {
@@ -1401,7 +1401,7 @@ body {
 .title-main {
   margin: 0;
   font-family: var(--font-display);
-  font-size: clamp(3.9rem, 7.6vw, 6.2rem);
+  font-size: clamp(3.6rem, 6.8vw, 5.6rem);
   font-weight: 700;
   line-height: 0.86;
   letter-spacing: 0.05em;
@@ -1432,6 +1432,193 @@ body {
   display: flex;
   align-items: center;
   margin-top: 2px;
+}
+
+.mode-switch {
+  max-width: 340px;
+}
+
+.duel-lobby-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.duel-lobby-actions {
+  display: flex;
+  align-items: stretch;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.duel-btn-create {
+  min-width: 184px;
+  min-height: 44px;
+  padding: 10px 16px;
+}
+
+.duel-join-group {
+  display: flex;
+  align-items: stretch;
+  flex: 1;
+  min-width: 190px;
+}
+
+.duel-code-input {
+  flex: 1;
+  min-width: 96px;
+  padding: 0 12px;
+  border: 1px solid var(--cod-hairline);
+  border-right: 0;
+  background: rgba(9, 13, 19, 0.85);
+  color: var(--cod-white);
+  font-family: var(--font-ui);
+  font-size: 0.9rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.duel-code-input:focus {
+  outline: none;
+  border-color: var(--cod-amber);
+}
+
+.duel-btn-join {
+  min-width: 82px;
+  min-height: 44px;
+  justify-content: center;
+  padding: 10px 14px;
+}
+
+.duel-status-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: rgba(9, 13, 19, 0.84);
+  border: 1px solid rgba(242, 184, 75, 0.35);
+  border-left: 3px solid var(--cod-amber);
+}
+
+.duel-status-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.duel-room-badge {
+  font-family: var(--font-ui);
+  font-size: 0.84rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--cod-amber-bright);
+}
+
+.duel-status-text {
+  font-family: var(--font-ui);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--cod-white);
+}
+
+.duel-status-btns {
+  display: flex;
+  gap: 8px;
+}
+
+.duel-mini-btn {
+  flex: 1;
+  border: 1px solid var(--cod-hairline);
+  background: rgba(242, 245, 247, 0.06);
+  color: var(--cod-white);
+}
+
+/* 1v1 Duel Live Scoreboard & Countdown */
+#cod-duel-scoreboard {
+  position: absolute;
+  top: calc(max(10px, env(safe-area-inset-top)) + 68px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  padding: 5px 14px;
+  background: rgba(8, 12, 18, 0.78);
+  border: 1px solid var(--cod-hairline);
+  border-top: 2px solid var(--cod-amber);
+  font-family: var(--font-ui);
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--cod-white);
+  text-shadow: var(--hud-shadow);
+  white-space: nowrap;
+  z-index: 16;
+  pointer-events: none;
+}
+
+.duel-sb-you strong {
+  color: var(--cod-amber-bright);
+  margin-left: 4px;
+  font-size: 0.92rem;
+}
+
+.duel-sb-rival strong {
+  color: var(--cod-crimson);
+  margin-right: 4px;
+  font-size: 0.92rem;
+}
+
+.duel-sb-center {
+  color: var(--cod-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.duel-sb-ping {
+  color: var(--cod-green);
+  font-size: 0.68rem;
+  font-variant-numeric: tabular-nums;
+  padding-left: 8px;
+  border-left: 1px solid rgba(242, 245, 247, 0.16);
+}
+
+#cod-duel-countdown {
+  position: absolute;
+  top: 28%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 12px 26px;
+  background: rgba(8, 12, 18, 0.76);
+  border-top: 2px solid var(--cod-amber);
+  border-bottom: 1px solid rgba(242, 245, 247, 0.2);
+  pointer-events: none;
+  z-index: 18;
+}
+
+.duel-cd-label {
+  font-family: var(--font-ui);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  color: var(--cod-amber);
+}
+
+.duel-cd-num {
+  font-family: var(--font-display);
+  font-size: 3.4rem;
+  font-weight: 700;
+  line-height: 0.9;
+  color: var(--cod-white);
 }
 
 /* Tactical Buttons */
@@ -1870,11 +2057,17 @@ kbd {
 }
 
 .aar-actions {
-  align-items: flex-start;
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
 }
 
 .aar-actions .cod-btn {
-  max-width: 260px;
+  flex: 1;
+  min-width: 180px;
+  max-width: 240px;
 }
 
 /* ==========================================================================

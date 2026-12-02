@@ -51,6 +51,22 @@ export interface WeaponRuntimeState {
   maxGrenades: number;
 }
 
+export interface DuelHudSnapshot {
+  active: boolean;
+  role: 'host' | 'guest';
+  roomCode: string;
+  phase: string;
+  roundNumber: number;
+  localScore: number;
+  rivalScore: number;
+  maxWins: number;
+  countdownSeconds: number;
+  pingMs: number | null;
+  connected: boolean;
+  statusText: string;
+  rematchPending: boolean;
+}
+
 export interface PlayerHudSnapshot {
   health: number;
   maxHealth: number;
@@ -81,6 +97,7 @@ export interface PlayerHudSnapshot {
   interactPrompt: string | null;
   lowAmmoWarning: boolean;
   canReload: boolean;
+  duel?: DuelHudSnapshot;
 }
 
 export interface RadarBlip {

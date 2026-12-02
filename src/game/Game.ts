@@ -10,7 +10,9 @@ import {
 import { Loop } from '../core/Loop';
 import { createRenderer, resizeRenderer } from '../core/Renderer';
 import { PlayerController } from '../entities/PlayerController';
+import { generateRoomCode, normalizeRoomCode, type DuelRole } from '../net/DuelProtocol';
 import { DebugTools, type DebugTuning } from '../systems/DebugTools';
+import { DuelManager } from '../systems/DuelManager';
 import { EncounterManager } from '../systems/EncounterManager';
 import { FeelRig } from '../systems/FeelRig';
 import { PhysicsWorld } from '../systems/PhysicsWorld';
@@ -81,6 +83,10 @@ export class Game {
   private physics: PhysicsWorld | null = null;
   private player: PlayerController | null = null;
   private encounters: EncounterManager | null = null;
+  private duel: DuelManager | null = null;
+  private sessionType: 'solo' | 'duel' = 'solo';
+  private duelKills = 0;
+  private duelHeadshots = 0;
   private readonly readyPromise: Promise<void>;
 
   private readonly tuning: DebugTuning = {
@@ -165,9 +171,25 @@ export class Game {
       onBodycamToggle: (enabled) => this.applyBodycam(enabled),
       onMuteToggle: (muted) => this.audio.setMuted(muted),
       onSensitivityChange: (scale) => this.applySensitivityScale(scale),
+      onDuelCreate: () => {
+        void this.hostDuelRoom();
+      },
+      onDuelJoin: (code) => {
+        void this.joinDuelRoom(code);
+      },
+      onDuelCancel: () => this.leaveDuelToTitle(),
+      onDuelRematch: () => this.requestDuelRematch(),
+      onLeaveToTitle: () => this.leaveDuelToTitle(),
     });
     this.hud.setRadarWalls(this.map.radarWalls);
     this.hud.setSensitivityScale(savedSensScale);
+
+    const inviteRoom = normalizeRoomCode(
+      new URLSearchParams(window.location.search).get('room') ?? '',
+    );
+    if (inviteRoom.length >= 4) {
+      this.hud.prefillDuelRoom(inviteRoom);
+    }
 
     this.debugTools = new DebugTools(this.tuning, () => {
       this.lighting.setExposure(this.tuning.exposure);
@@ -208,6 +230,8 @@ export class Game {
     this.debugTools.dispose();
     this.hud.dispose();
     this.weapons.dispose();
+    this.duel?.dispose();
+    this.duel = null;
     this.encounters?.dispose();
     this.physics?.dispose(this.scene);
     this.vfx.dispose();
@@ -244,7 +268,9 @@ export class Game {
     );
 
     // Populate initial live background scene on Title screen, or start immediately if user deployed early
-    if (this.mode === 'playing') {
+    if (this.sessionType === 'duel') {
+      this.encounters.reset();
+    } else if (this.mode === 'playing') {
       this.encounters.startMission();
     } else {
       this.encounters.setShowcaseCombatPose();
@@ -280,6 +306,9 @@ export class Game {
           const kick = ev.weaponId === 'm4a1' ? 0.11 : 0.14;
           this.feel.addTrauma(kick);
           this.feel.rumble(55, 0.28, 0.12);
+          if (this.sessionType === 'duel' && this.duel) {
+            this.duel.broadcastFire(ev.origin, ev.direction, ev.muzzleWorldPos, ev.weaponId);
+          }
         }
       }),
     );
@@ -287,6 +316,9 @@ export class Game {
     this.eventUnsubs.push(
       this.events.on('grenade:throw', (ev) => {
         this.physics?.spawnFragGrenade(ev.origin, ev.velocity, this.scene);
+        if (this.sessionType === 'duel' && this.duel) {
+          this.duel.broadcastGrenade(ev.origin, ev.velocity);
+        }
       }),
     );
 
@@ -355,8 +387,157 @@ export class Game {
 
   private deployMission(): void {
     this.audio.unlock();
+    this.duel?.dispose();
+    this.duel = null;
+    this.sessionType = 'solo';
     this.resetMissionState('playing');
     this.input.requestPointerLock();
+  }
+
+  private async hostDuelRoom(): Promise<void> {
+    this.audio.unlock();
+    const roomCode = generateRoomCode(6);
+    await this.startDuelSession(roomCode, 'host');
+  }
+
+  private async joinDuelRoom(rawCode: string): Promise<void> {
+    const code = normalizeRoomCode(rawCode);
+    if (code.length < 4) return;
+    this.audio.unlock();
+    await this.startDuelSession(code, 'guest');
+  }
+
+  private async startDuelSession(roomCode: string, role: DuelRole): Promise<void> {
+    this.duel?.dispose();
+    this.duel = null;
+    this.sessionType = 'duel';
+    this.duelKills = 0;
+    this.duelHeadshots = 0;
+    this.hud.setDuelLobbyState({
+      active: true,
+      role,
+      roomCode,
+      phase: 'waiting',
+      roundNumber: 1,
+      localScore: 0,
+      rivalScore: 0,
+      maxWins: 5,
+      countdownSeconds: 0,
+      pingMs: null,
+      connected: false,
+      statusText:
+        role === 'host'
+          ? `ROOM ${roomCode} // WAITING FOR RIVAL`
+          : `CONNECTING TO ${roomCode}...`,
+      rematchPending: false,
+    });
+
+    await this.readyPromise;
+    if (this.disposed || this.sessionType !== 'duel') return;
+
+    this.encounters?.reset();
+    this.duel = new DuelManager(this.scene, this.events, roomCode, role, {
+      onStartRound: (spawnPos, spawnYaw, roundNumber) => {
+        if (roundNumber === 1) {
+          this.elapsed = 0;
+          this.score = 0;
+          this.shotsFired = 0;
+          this.shotsHit = 0;
+          this.duelKills = 0;
+          this.duelHeadshots = 0;
+        }
+        this.resetDuelRoundState(spawnPos, spawnYaw);
+        this.hud.showPhaseBanner(`ROUND ${roundNumber}`, '1V1 DUEL // ELIMINATE RIVAL');
+      },
+      onRoundEnded: (localWon) => {
+        if (localWon) {
+          this.duelKills += 1;
+          this.score += 100;
+          this.hud.pushScorePopup({ label: 'ROUND WON', points: 100 });
+        }
+        this.hud.showPhaseBanner(
+          localWon ? 'ROUND WON' : 'ROUND LOST',
+          localWon ? 'RIVAL ELIMINATED' : 'ELIMINATED BY RIVAL',
+        );
+      },
+      onMatchFinished: (localWon) => {
+        if (localWon) {
+          this.duelKills += 1;
+          this.score += 500;
+        }
+        this.mode = localWon ? 'victory' : 'kia';
+        this.input.setLookEnabled(false);
+        this.weapons.viewmodel.group.visible = false;
+        this.input.exitPointerLock();
+      },
+      onApplyIncomingDamage: (damage, attackerPos, hitZone, _weaponName, explosive) => {
+        if (!this.player) {
+          return { hp: 0, armor: 0, killed: true, headshot: false };
+        }
+        const headshot = hitZone === 'head' && !explosive;
+        const died = this.player.applyDamage(damage, attackerPos);
+        if (died) {
+          this.weapons.viewmodel.group.visible = false;
+        }
+        return {
+          hp: Math.round(this.player.health),
+          armor: Math.round(this.player.armor),
+          killed: died,
+          headshot,
+        };
+      },
+      onRemoteGrenade: (origin, velocity) => {
+        this.physics?.spawnFragGrenade(origin, velocity, this.scene);
+      },
+      onRemotePropDestroyed: (id) => {
+        const prop = this.map.destructibles.find((d) => d.id === id);
+        if (prop) {
+          this.destroyProp(prop, true);
+        }
+      },
+      onStatusChanged: (snapshot) => {
+        this.hud.setDuelLobbyState(snapshot);
+      },
+    });
+  }
+
+  private resetDuelRoundState(spawnPos: THREE.Vector3, spawnYaw: number): void {
+    this.mode = 'playing';
+    this.recentHitAlpha = 0;
+    this.showcaseEnemiesOverride = null;
+    this.feel.reset();
+    this.input.reset();
+    this.input.setLookEnabled(true);
+    this.vfx.reset();
+    this.vfx.setLzFlareActive(false);
+    this.map.resetDestructibles();
+    this.weapons.reset();
+
+    if (this.physics) {
+      this.physics.resetDynamic(this.scene);
+      for (const prop of this.map.destructibles) {
+        this.physics.registerDestructible(prop);
+      }
+    }
+
+    this.player?.reset();
+    this.player?.setPose(spawnPos, spawnYaw, 0);
+    this.weapons.viewmodel.group.visible = true;
+    this.input.requestPointerLock();
+  }
+
+  private leaveDuelToTitle(): void {
+    this.duel?.dispose();
+    this.duel = null;
+    this.sessionType = 'solo';
+    this.hud.setDuelLobbyState(null);
+    this.input.exitPointerLock();
+    this.hud.clearPhaseBanner();
+    this.resetMissionState('title');
+  }
+
+  private requestDuelRematch(): void {
+    this.duel?.requestRematch();
   }
 
   private resumeMission(): void {
@@ -392,10 +573,12 @@ export class Game {
 
     this.player?.reset();
     if (this.encounters) {
-      if (targetMode === 'playing') {
+      if (targetMode === 'playing' && this.sessionType === 'solo') {
         this.encounters.startMission();
-      } else if (targetMode === 'title') {
+      } else if (targetMode === 'title' && this.sessionType === 'solo') {
         this.encounters.setShowcaseCombatPose();
+      } else {
+        this.encounters.reset();
       }
     }
 
@@ -489,7 +672,9 @@ export class Game {
       return;
     }
 
-    if (this.mode === 'paused' || this.mode === 'victory' || this.mode === 'kia') {
+    const isDuel = this.sessionType === 'duel' && this.duel !== null;
+
+    if (!isDuel && (this.mode === 'paused' || this.mode === 'victory' || this.mode === 'kia')) {
       this.vfx.update(0, elapsed, true);
       this.post.update(0, elapsed);
       this.updateHud(realDelta);
@@ -497,26 +682,37 @@ export class Game {
       return;
     }
 
-    // ACTIVE PLAY LOOP
+    // ACTIVE PLAY LOOP (and live background sync when paused/finished in Online Duel)
     if (!this.physics || !this.player || !this.encounters) {
       this.publishDiagnostics();
       return;
     }
 
+    const localMenuOpen = this.mode !== 'playing';
+    const duelPhase = this.duel?.phase ?? 'live';
+    const duelMovementLocked = isDuel && (duelPhase === 'countdown' || this.player.health <= 0);
+    const duelCombatLocked =
+      isDuel && (duelPhase !== 'live' || this.player.health <= 0);
+
     this.elapsed += gameplayDelta;
     this.recentHitAlpha = Math.max(0, this.recentHitAlpha - realDelta * 1.45);
 
-    // Weapon switching / actions
-    if (inputFrame.weaponSwitch === 'm4a1') this.weapons.switchWeapon('m4a1');
-    else if (inputFrame.weaponSwitch === 'm19') this.weapons.switchWeapon('m19');
-    else if (inputFrame.weaponSwitch === 'cycle') this.weapons.cycleWeapon();
+    // Weapon switching / actions (gated while menu open or before round goes live)
+    if (!localMenuOpen && this.player.health > 0) {
+      if (inputFrame.weaponSwitch === 'm4a1') this.weapons.switchWeapon('m4a1');
+      else if (inputFrame.weaponSwitch === 'm19') this.weapons.switchWeapon('m19');
+      else if (inputFrame.weaponSwitch === 'cycle') this.weapons.cycleWeapon();
 
-    if (inputFrame.reloadPressed) this.weapons.tryReload();
-    if (inputFrame.inspectPressed) this.weapons.triggerInspect();
-    if (inputFrame.grenadePressed) this.weapons.tryThrowGrenade(this.camera);
+      if (inputFrame.reloadPressed) this.weapons.tryReload();
+      if (inputFrame.inspectPressed) this.weapons.triggerInspect();
+      if (inputFrame.grenadePressed && !duelCombatLocked) {
+        this.weapons.tryThrowGrenade(this.camera);
+      }
+    }
 
     const weaponState = this.weapons.getState();
-    const adsRequested = inputFrame.adsHeld && !weaponState.reloading;
+    const adsRequested =
+      !localMenuOpen && this.player.health > 0 && inputFrame.adsHeld && !weaponState.reloading;
     this.weapons.setAds(adsRequested);
 
     // Monitor-distance FOV sensitivity scaling during ADS so zoomed aiming stays steady and controllable
@@ -531,21 +727,21 @@ export class Game {
             1.0,
           )
         : 1.0;
-    const scaledLookX = inputFrame.lookDeltaX * adsLookScale;
-    const scaledLookY = inputFrame.lookDeltaY * adsLookScale;
+    const scaledLookX = localMenuOpen ? 0 : inputFrame.lookDeltaX * adsLookScale;
+    const scaledLookY = localMenuOpen ? 0 : inputFrame.lookDeltaY * adsLookScale;
 
     // Player movement & camera look
     const recoilOffset = this.weapons.getCameraRecoilOffset();
     this.player.update(
       gameplayDelta,
       {
-        forward: inputFrame.forward,
-        right: inputFrame.right,
+        forward: localMenuOpen || duelMovementLocked ? 0 : inputFrame.forward,
+        right: localMenuOpen || duelMovementLocked ? 0 : inputFrame.right,
         lookDeltaX: scaledLookX,
         lookDeltaY: scaledLookY,
-        sprint: inputFrame.sprint && !adsRequested,
-        crouch: inputFrame.crouch,
-        jumpPressed: inputFrame.jumpPressed,
+        sprint: !localMenuOpen && !duelMovementLocked && inputFrame.sprint && !adsRequested,
+        crouch: !localMenuOpen && !duelMovementLocked && inputFrame.crouch,
+        jumpPressed: !localMenuOpen && !duelMovementLocked && inputFrame.jumpPressed,
       },
       recoilOffset,
       adsRequested,
@@ -555,7 +751,7 @@ export class Game {
     this.physics.step(gameplayDelta);
 
     // Firing & hitscan ballistics
-    if (inputFrame.fireHeld || inputFrame.fireJustPressed) {
+    if (!localMenuOpen && !duelCombatLocked && (inputFrame.fireHeld || inputFrame.fireJustPressed)) {
       this.weapons.tryFire(inputFrame.fireHeld, inputFrame.fireJustPressed, (origin, dir) =>
         this.performBallisticRaycast(origin, dir),
       );
@@ -591,44 +787,65 @@ export class Game {
     // Apply trauma screenshake AFTER base camera transform
     this.feel.updateCamera(realDelta, this.camera);
 
-    // Update AI Encounters, supply drops, phase escalation
-    const eyePos = this.player.getEyePosition(this.tmpVecA);
-    this.encounters.update(
-      gameplayDelta,
-      elapsed,
-      this.player.position,
-      eyePos,
-      (from, to) => this.checkLineOfSight(from, to),
-      (damage, attackerPos) => {
-        if (!this.player || this.mode !== 'playing') return;
-        const died = this.player.applyDamage(damage, attackerPos);
-        if (died) {
-          this.mode = 'kia';
-          this.input.setLookEnabled(false);
-          this.weapons.viewmodel.group.visible = false;
-          this.input.exitPointerLock();
-        }
-      },
-      (kind, amount) => {
-        if (kind === 'armor') {
-          this.player?.addArmor(amount);
-          this.hud.pushScorePopup({ label: `ARMOR PLATE +${amount}`, points: 25 });
-        } else {
-          this.weapons.addAmmo(0.5);
-          this.weapons.addGrenade(1);
-          this.hud.pushScorePopup({ label: 'AMMO & FRAG RESUPPLY', points: 25 });
-        }
-        this.score += 25;
-      },
-      this.reducedMotion,
-    );
+    if (isDuel && this.duel) {
+      this.duel.update(
+        realDelta,
+        elapsed,
+        {
+          x: this.player.position.x,
+          y: this.player.position.y,
+          z: this.player.position.z,
+          yaw: this.player.yaw,
+          pitch: this.player.pitch,
+          stance: this.player.stance,
+          weaponId: weaponState.activeId,
+          adsAlpha: weaponState.adsAlpha,
+          alive: this.player.health > 0,
+          hp: this.player.health,
+          armor: this.player.armor,
+        },
+        this.reducedMotion,
+      );
+    } else {
+      // Update AI Encounters, supply drops, phase escalation
+      const eyePos = this.player.getEyePosition(this.tmpVecA);
+      this.encounters.update(
+        gameplayDelta,
+        elapsed,
+        this.player.position,
+        eyePos,
+        (from, to) => this.checkLineOfSight(from, to),
+        (damage, attackerPos) => {
+          if (!this.player || this.mode !== 'playing') return;
+          const died = this.player.applyDamage(damage, attackerPos);
+          if (died) {
+            this.mode = 'kia';
+            this.input.setLookEnabled(false);
+            this.weapons.viewmodel.group.visible = false;
+            this.input.exitPointerLock();
+          }
+        },
+        (kind, amount) => {
+          if (kind === 'armor') {
+            this.player?.addArmor(amount);
+            this.hud.pushScorePopup({ label: `ARMOR PLATE +${amount}`, points: 25 });
+          } else {
+            this.weapons.addAmmo(0.5);
+            this.weapons.addGrenade(1);
+            this.hud.pushScorePopup({ label: 'AMMO & FRAG RESUPPLY', points: 25 });
+          }
+          this.score += 25;
+        },
+        this.reducedMotion,
+      );
 
-    if (this.encounters.missionComplete && this.mode === 'playing') {
-      this.mode = 'victory';
-      this.score += 500;
-      this.input.setLookEnabled(false);
-      this.weapons.viewmodel.group.visible = false;
-      this.input.exitPointerLock();
+      if (this.encounters.missionComplete && this.mode === 'playing') {
+        this.mode = 'victory';
+        this.score += 500;
+        this.input.setLookEnabled(false);
+        this.weapons.viewmodel.group.visible = false;
+        this.input.exitPointerLock();
+      }
     }
 
     // Update VFX & HDR Optics Post Pipeline
@@ -653,8 +870,13 @@ export class Game {
     this.raycaster.near = 0.08;
     this.raycaster.far = 160;
 
-    const enemyMeshes = this.encounters ? this.encounters.getEnemyHitMeshes() : [];
-    const targets: THREE.Object3D[] = [...enemyMeshes, ...this.map.raycastTargets];
+    const actorMeshes =
+      this.sessionType === 'duel' && this.duel
+        ? this.duel.getRemoteHitMeshes()
+        : this.encounters
+          ? this.encounters.getEnemyHitMeshes()
+          : [];
+    const targets: THREE.Object3D[] = [...actorMeshes, ...this.map.raycastTargets];
     const hits = this.raycaster.intersectObjects(targets, true);
 
     for (const hit of hits) {
@@ -663,6 +885,7 @@ export class Game {
       let node: THREE.Object3D | null = hit.object;
       let hidden = false;
       let enemyId: string | undefined;
+      let isRemotePlayer = false;
       let hitZone: 'head' | 'torso' | 'limb' | undefined;
       let destructibleId: string | undefined;
       let surface: SurfaceMaterialType = 'concrete';
@@ -674,6 +897,7 @@ export class Game {
         }
         const ud = node.userData as Record<string, unknown>;
         if (!enemyId && typeof ud.enemyId === 'string') enemyId = ud.enemyId;
+        if (ud.remotePlayer === true) isRemotePlayer = true;
         if (!hitZone && (ud.hitZone === 'head' || ud.hitZone === 'torso' || ud.hitZone === 'limb')) {
           hitZone = ud.hitZone;
         }
@@ -688,6 +912,26 @@ export class Game {
       const worldNormal = new THREE.Vector3(0, 1, 0);
       if (hit.face) {
         worldNormal.copy(hit.face.normal).transformDirection(hit.object.matrixWorld).normalize();
+      }
+
+      if (isRemotePlayer && hitZone && this.sessionType === 'duel' && this.duel) {
+        const spec = this.weapons.getActiveSpec();
+        const mult = hitZone === 'head' ? spec.headshotMultiplier : hitZone === 'limb' ? 0.78 : 1.0;
+        const dmg = spec.damage * mult;
+        this.shotsHit += 1;
+        if (hitZone === 'head') {
+          this.duelHeadshots += 1;
+        }
+        const attackerPos = this.player ? this.player.position : origin;
+        this.duel.reportLocalHit(dmg, hitZone, spec.name, attackerPos, false);
+        return {
+          point: hit.point.clone(),
+          normal: worldNormal,
+          distance: hit.distance,
+          surface: hitZone === 'head' ? 'armor' : 'flesh',
+          enemyId: 'duel-rival',
+          hitZone,
+        };
       }
 
       if (enemyId && hitZone && this.encounters) {
@@ -732,11 +976,15 @@ export class Game {
     }
   }
 
-  private destroyProp(prop: DestructiblePropSpec): void {
+  private destroyProp(prop: DestructiblePropSpec, fromRemote = false): void {
     if (!prop.mesh.visible) return;
     prop.hp = 0;
     prop.mesh.visible = false;
     this.physics?.removeDestructibleCollider(prop.id);
+
+    if (!fromRemote && this.sessionType === 'duel' && this.duel) {
+      this.duel.broadcastPropDestroyed(prop.id);
+    }
 
     const pos = new THREE.Vector3(prop.x, prop.y + 0.35, prop.z);
     this.events.emit('prop:destroyed', {
@@ -801,9 +1049,18 @@ export class Game {
         if (splash > 6) {
           const died = this.player.applyDamage(splash, origin);
           if (died) {
-            this.mode = 'kia';
-            this.weapons.viewmodel.group.visible = false;
-            this.input.exitPointerLock();
+            if (this.sessionType === 'duel' && this.duel) {
+              this.weapons.viewmodel.group.visible = false;
+              this.duel.reportLocalSelfDeath(
+                source === 'barrel' ? 'FUEL BARREL' : 'M67 FRAG',
+                true,
+              );
+            } else {
+              this.mode = 'kia';
+              this.input.setLookEnabled(false);
+              this.weapons.viewmodel.group.visible = false;
+              this.input.exitPointerLock();
+            }
           }
         }
       }
@@ -877,6 +1134,9 @@ export class Game {
     const mag = weaponState.mag[weaponState.activeId];
     const reserve = weaponState.reserve[weaponState.activeId];
 
+    const isDuel = this.sessionType === 'duel' && this.duel !== null;
+    const duelSnap = isDuel && this.duel ? this.duel.getSnapshot() : undefined;
+
     const snapshot: PlayerHudSnapshot = {
       health: this.player?.health ?? 100,
       maxHealth: this.player?.maxHealth ?? 100,
@@ -898,22 +1158,31 @@ export class Game {
       objectiveTitle: obj.title,
       objectiveDetail: obj.detail,
       objectiveWorldPos: { x: obj.worldPos.x, y: obj.worldPos.y, z: obj.worldPos.z },
-      enemiesRemaining: this.showcaseEnemiesOverride ?? obj.enemiesRemaining,
-      enemiesTotalInPhase: obj.enemiesTotal,
-      kills: this.encounters?.kills ?? 0,
-      headshots: this.encounters?.headshots ?? 0,
+      enemiesRemaining: isDuel
+        ? this.duel?.remotePlayer.alive
+          ? 1
+          : 0
+        : (this.showcaseEnemiesOverride ?? obj.enemiesRemaining),
+      enemiesTotalInPhase: isDuel ? 1 : obj.enemiesTotal,
+      kills: isDuel ? this.duelKills : (this.encounters?.kills ?? 0),
+      headshots: isDuel ? this.duelHeadshots : (this.encounters?.headshots ?? 0),
       shotsFired: this.shotsFired,
       shotsHit: this.shotsHit,
       score: this.score,
       elapsed: this.elapsed,
-      captureProgress: this.encounters?.captureProgress ?? 0,
+      captureProgress: isDuel ? 0 : (this.encounters?.captureProgress ?? 0),
       mode: this.mode,
       interactPrompt: null,
       lowAmmoWarning: mag <= Math.ceil(weaponSpec.magSize * 0.25),
       canReload: mag < weaponSpec.magSize && reserve > 0 && !weaponState.reloading,
+      duel: duelSnap,
     };
 
-    const blips: RadarBlip[] = this.encounters ? this.encounters.getRadarBlips() : [];
+    const blips: RadarBlip[] = isDuel && this.duel
+      ? this.duel.getRadarBlips()
+      : this.encounters
+        ? this.encounters.getRadarBlips()
+        : [];
     for (const prop of this.map.destructibles) {
       if (prop.kind === 'barrel' && prop.mesh.visible && prop.hp > 0) {
         blips.push({
@@ -1023,12 +1292,38 @@ export class Game {
           );
           return { aimed: true, enemyId: enemy.id };
         }
+        if (action === 'aimAtRival' && this.player && this.duel) {
+          const head = this.duel.remotePlayer.getHeadWorldPosition(new THREE.Vector3());
+          const eye = this.player.getEyePosition(new THREE.Vector3());
+          const delta = head.sub(eye);
+          const horiz = Math.hypot(delta.x, delta.z);
+          const yaw = Math.atan2(-delta.x, -delta.z);
+          const pitch = Math.atan2(delta.y, horiz);
+          this.player.setPose(this.player.position.clone(), yaw, pitch);
+          this.weapons.snapAdsState(true);
+          this.camera.updateMatrixWorld(true);
+          return { aimed: true };
+        }
+        if (action === 'teleportTo' && this.player && payload && typeof payload === 'object') {
+          const p = payload as { x?: number; y?: number; z?: number };
+          const pos = new THREE.Vector3(
+            p.x ?? this.player.position.x,
+            p.y ?? this.player.position.y,
+            p.z ?? this.player.position.z,
+          );
+          this.player.setPose(pos, this.player.yaw, this.player.pitch);
+          return { teleported: true };
+        }
         return null;
       },
     };
   }
 
   private applyDeterministicState(name: string): void {
+    this.duel?.dispose();
+    this.duel = null;
+    this.sessionType = 'solo';
+    this.hud.setDuelLobbyState(null);
     this.preserveShowcaseRecoil = false;
     this.showcaseEnemiesOverride = null;
     this.applyBodycam(false);
@@ -1248,6 +1543,38 @@ export class Game {
         sensitivity: this.input.getSensitivity(),
         rejectedSpikes: this.input.getRejectedSpikeCount(),
       },
+      duel:
+        this.sessionType === 'duel' && this.duel
+          ? {
+              active: true,
+              role: this.duel.role,
+              roomCode: this.duel.roomCode,
+              connected: this.duel.connected,
+              phase: this.duel.phase,
+              roundNumber: this.duel.roundNumber,
+              localScore: this.duel.getLocalScore(),
+              rivalScore: this.duel.getRivalScore(),
+              pingMs: this.duel.pingMs,
+              rivalAlive: this.duel.remotePlayer.alive,
+              rivalPosition: {
+                x: this.duel.remotePlayer.group.position.x,
+                y: this.duel.remotePlayer.group.position.y,
+                z: this.duel.remotePlayer.group.position.z,
+              },
+            }
+          : {
+              active: false,
+              role: 'solo',
+              roomCode: '',
+              connected: false,
+              phase: 'idle',
+              roundNumber: 0,
+              localScore: 0,
+              rivalScore: 0,
+              pingMs: null,
+              rivalAlive: false,
+              rivalPosition: null,
+            },
       renderer: {
         calls: info.render.calls,
         triangles: info.render.triangles,

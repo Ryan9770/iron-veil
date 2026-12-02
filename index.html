@@ -48,6 +48,24 @@
           </div>
         </header>
 
+        <!-- 1b. 1v1 Duel Live Scoreboard (hidden in Solo Raid) -->
+        <div id="cod-duel-scoreboard" aria-live="polite" hidden>
+          <span class="duel-sb-side duel-sb-you">YOU <strong id="cod-duel-you-score">0</strong></span>
+          <span class="duel-sb-center">
+            <span id="cod-duel-round">ROUND 1</span>
+            <span class="duel-sb-sep" aria-hidden="true">//</span>
+            <span id="cod-duel-target">FT5</span>
+          </span>
+          <span class="duel-sb-side duel-sb-rival"><strong id="cod-duel-rival-score">0</strong> RIVAL</span>
+          <span class="duel-sb-ping" id="cod-duel-ping">--ms</span>
+        </div>
+
+        <!-- Centered Duel Round Countdown -->
+        <div id="cod-duel-countdown" aria-live="assertive" hidden>
+          <div class="duel-cd-label" id="cod-duel-cd-label">ROUND 1 // GET READY</div>
+          <div class="duel-cd-num" id="cod-duel-cd-num">3</div>
+        </div>
+
         <!-- 2. Top-Left Minimal Objective Banner -->
         <aside id="cod-objective" aria-live="polite">
           <div class="obj-accent" aria-hidden="true"></div>
@@ -314,16 +332,54 @@
             <div class="title-sub">ALPHA COMPOUND // TIER-1 TACTICAL RAID</div>
           </div>
 
-          <p class="title-brief">
+          <p class="title-brief" id="cod-title-brief">
             Infiltrate the rain-slicked safehouse compound, eliminate entrenched hostiles across three tactical phases,
             and hold the central LZ for extraction.
           </p>
 
-          <div class="title-cta-row">
+          <div class="mode-switch seg-control" role="group" aria-label="Game mode">
+            <button type="button" class="seg-btn is-active" id="cod-mode-solo" data-game-mode="solo">SOLO RAID</button>
+            <button type="button" class="seg-btn" id="cod-mode-duel" data-game-mode="duel">1V1 DUEL (P2P)</button>
+          </div>
+
+          <div class="title-cta-row" id="cod-solo-cta-row">
             <button id="cod-btn-deploy" class="cod-btn cod-btn-primary" type="button">
               <span class="btn-label">DEPLOY TO COMPOUND</span>
               <span class="btn-chevron" aria-hidden="true">&#9656;</span>
             </button>
+          </div>
+
+          <div id="cod-duel-lobby" class="duel-lobby-box" hidden>
+            <div class="duel-lobby-actions" id="cod-duel-entry-row">
+              <button id="cod-btn-duel-create" class="cod-btn cod-btn-primary duel-btn-create" type="button">
+                <span class="btn-label">CREATE ROOM</span>
+                <span class="btn-chevron" aria-hidden="true">&#9656;</span>
+              </button>
+              <div class="duel-join-group">
+                <input
+                  id="cod-duel-code-input"
+                  class="duel-code-input"
+                  type="text"
+                  maxlength="8"
+                  placeholder="ROOM CODE"
+                  autocomplete="off"
+                  spellcheck="false"
+                  aria-label="Duel room code"
+                />
+                <button id="cod-btn-duel-join" class="cod-btn cod-btn-secondary duel-btn-join" type="button">JOIN</button>
+              </div>
+            </div>
+
+            <div class="duel-status-card" id="cod-duel-status-card" hidden>
+              <div class="duel-status-top">
+                <span class="duel-room-badge" id="cod-duel-room-badge">ROOM: ------</span>
+                <span class="duel-status-text" id="cod-duel-status-text">WAITING FOR RIVAL...</span>
+              </div>
+              <div class="duel-status-btns">
+                <button id="cod-btn-duel-copy" class="seg-btn duel-mini-btn" type="button">COPY INVITE LINK</button>
+                <button id="cod-btn-duel-cancel" class="seg-btn duel-mini-btn" type="button">CANCEL</button>
+              </div>
+            </div>
           </div>
 
           <div class="cod-settings-grid" aria-label="Deployment settings">
@@ -400,6 +456,9 @@
             </button>
             <button id="cod-btn-pause-restart" class="cod-btn cod-btn-secondary" type="button">
               <span class="btn-label">REDEPLOY TO COMPOUND</span>
+            </button>
+            <button id="cod-btn-pause-leave" class="cod-btn cod-btn-secondary" type="button" hidden>
+              <span class="btn-label">LEAVE DUEL</span>
             </button>
           </div>
 
@@ -494,8 +553,11 @@
 
           <div class="modal-actions aar-actions">
             <button id="cod-btn-redeploy" class="cod-btn cod-btn-primary" type="button">
-              <span class="btn-label">REDEPLOY</span>
+              <span class="btn-label" id="cod-btn-redeploy-label">REDEPLOY</span>
               <span class="btn-chevron" aria-hidden="true">&#9656;</span>
+            </button>
+            <button id="cod-btn-aar-menu" class="cod-btn cod-btn-secondary" type="button" hidden>
+              <span class="btn-label">MAIN MENU</span>
             </button>
           </div>
         </div>
