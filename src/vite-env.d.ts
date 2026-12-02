@@ -26,6 +26,13 @@ interface ThreeGameDiagnostics {
   player: {
     position: { x: number; y: number; z: number };
     speed: number;
+    yaw?: number;
+    pitch?: number;
+  };
+  input?: {
+    pointerLocked: boolean;
+    sensitivity: number;
+    rejectedSpikes: number;
   };
   renderer: {
     calls: number;

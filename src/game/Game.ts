@@ -1,7 +1,12 @@
 import * as THREE from 'three';
 import { PBRMaterialLibrary } from '../assets/PBRMaterialLibrary';
 import { EventBus } from '../core/EventBus';
-import { FpsInput } from '../core/FpsInput';
+import {
+  DEFAULT_MOUSE_SENSITIVITY,
+  FpsInput,
+  MAX_MOUSE_SENSITIVITY,
+  MIN_MOUSE_SENSITIVITY,
+} from '../core/FpsInput';
 import { Loop } from '../core/Loop';
 import { createRenderer, resizeRenderer } from '../core/Renderer';
 import { PlayerController } from '../entities/PlayerController';
@@ -24,6 +29,28 @@ import { CombatVfxSystem } from '../vfx/CombatVfxSystem';
 import { PostPipeline, type PostQualityTier } from '../vfx/PostPipeline';
 import { CompoundMap } from '../world/CompoundMap';
 import { LightingRig } from '../world/LightingRig';
+
+const SENSITIVITY_STORAGE_KEY = 'iron-veil:aim-sensitivity-scale';
+
+function loadSavedSensitivityScale(): number {
+  try {
+    const raw = window.localStorage.getItem(SENSITIVITY_STORAGE_KEY);
+    if (!raw) return 1.0;
+    const parsed = Number.parseFloat(raw);
+    if (!Number.isFinite(parsed)) return 1.0;
+    return THREE.MathUtils.clamp(parsed, 0.2, 2.5);
+  } catch {
+    return 1.0;
+  }
+}
+
+function saveSensitivityScale(scale: number): void {
+  try {
+    window.localStorage.setItem(SENSITIVITY_STORAGE_KEY, scale.toFixed(2));
+  } catch {
+    // Ignore storage restriction in private/sandboxed browsing contexts.
+  }
+}
 
 const TITLE_CAM_ANCHORS = [
   { pos: new THREE.Vector3(6.5, 2.35, 16.0), look: new THREE.Vector3(-2.0, 2.1, -11.0) },
@@ -59,7 +86,7 @@ export class Game {
   private readonly tuning: DebugTuning = {
     exposure: 1.06,
     baseFov: 72,
-    sensitivity: 0.0021,
+    sensitivity: DEFAULT_MOUSE_SENSITIVITY,
     maxDpr: 2,
     bodycam: false,
   };
@@ -99,7 +126,22 @@ export class Game {
       this.tuning.maxDpr = 1.5;
     }
 
-    this.input = new FpsInput(canvas);
+    const savedSensScale = loadSavedSensitivityScale();
+    this.tuning.sensitivity = THREE.MathUtils.clamp(
+      DEFAULT_MOUSE_SENSITIVITY * savedSensScale,
+      MIN_MOUSE_SENSITIVITY,
+      MAX_MOUSE_SENSITIVITY,
+    );
+
+    this.input = new FpsInput(canvas, {
+      onPointerLockExit: () => {
+        if (this.mode === 'playing' && !this.pausedForScreenshot) {
+          this.mode = 'paused';
+          this.input.setLookEnabled(false);
+        }
+      },
+    });
+    this.input.setSensitivity(this.tuning.sensitivity);
     this.materials = new PBRMaterialLibrary(this.renderer, () => this.rng(), isMobileViewport);
     this.lighting = new LightingRig(this.scene, this.renderer, this.materials);
     if (isMobileViewport) {
@@ -122,12 +164,17 @@ export class Game {
       onQualityChange: (q) => this.applyQuality(q),
       onBodycamToggle: (enabled) => this.applyBodycam(enabled),
       onMuteToggle: (muted) => this.audio.setMuted(muted),
+      onSensitivityChange: (scale) => this.applySensitivityScale(scale),
     });
     this.hud.setRadarWalls(this.map.radarWalls);
+    this.hud.setSensitivityScale(savedSensScale);
 
     this.debugTools = new DebugTools(this.tuning, () => {
       this.lighting.setExposure(this.tuning.exposure);
       this.input.setSensitivity(this.tuning.sensitivity);
+      const nextScale = THREE.MathUtils.clamp(this.tuning.sensitivity / DEFAULT_MOUSE_SENSITIVITY, 0.2, 2.5);
+      this.hud.setSensitivityScale(nextScale);
+      saveSensitivityScale(nextScale);
       this.applyBodycam(this.tuning.bodycam);
       this.handleResize(true);
     });
@@ -196,8 +243,12 @@ export class Game {
       physics,
     );
 
-    // Populate initial live background scene on Title screen so the compound feels alive!
-    this.encounters.setShowcaseCombatPose();
+    // Populate initial live background scene on Title screen, or start immediately if user deployed early
+    if (this.mode === 'playing') {
+      this.encounters.startMission();
+    } else {
+      this.encounters.setShowcaseCombatPose();
+    }
 
     await this.materials.readyPromise;
     if (!this.disposed) {
@@ -312,6 +363,7 @@ export class Game {
     if (this.mode !== 'paused') return;
     this.audio.unlock();
     this.mode = 'playing';
+    this.input.setLookEnabled(true);
     this.input.requestPointerLock();
   }
 
@@ -325,6 +377,7 @@ export class Game {
     this.showcaseEnemiesOverride = null;
     this.feel.reset();
     this.input.reset();
+    this.input.setLookEnabled(targetMode === 'playing');
     this.vfx.reset();
     this.vfx.setLzFlareActive(false);
     this.map.resetDestructibles();
@@ -362,6 +415,20 @@ export class Game {
     this.hud.setBodycamHudMode(enabled);
   }
 
+  private applySensitivityScale(scale: number): void {
+    const clampedScale = THREE.MathUtils.clamp(Number.isFinite(scale) ? scale : 1.0, 0.2, 2.5);
+    const nextSens = THREE.MathUtils.clamp(
+      DEFAULT_MOUSE_SENSITIVITY * clampedScale,
+      MIN_MOUSE_SENSITIVITY,
+      MAX_MOUSE_SENSITIVITY,
+    );
+    this.tuning.sensitivity = nextSens;
+    this.input.setSensitivity(nextSens);
+    this.hud.setSensitivityScale(clampedScale);
+    saveSensitivityScale(clampedScale);
+    this.publishDiagnostics();
+  }
+
   private handleResize(force = false): void {
     const resized = resizeRenderer(this.renderer, this.camera, this.tuning.maxDpr);
     if (resized || force) {
@@ -382,24 +449,23 @@ export class Game {
       return;
     }
 
-    const inputFrame = this.input.consumeFrame();
+    this.input.setLookEnabled(this.mode === 'playing');
+    const inputFrame = this.input.consumeFrame(realDelta);
 
     // Pause / Resume toggle
     if (inputFrame.pausePressed) {
       if (this.mode === 'playing') {
         this.mode = 'paused';
+        this.input.setLookEnabled(false);
         this.input.exitPointerLock();
       } else if (this.mode === 'paused') {
         this.resumeMission();
       }
     }
 
-    // Unlock audio & pointer-lock on canvas click while playing
+    // Unlock audio on canvas click while playing (Pointer Lock itself is requested directly inside mousedown)
     if (this.mode === 'playing' && inputFrame.fireJustPressed) {
       this.audio.unlock();
-      if (!inputFrame.pointerLocked) {
-        this.input.requestPointerLock();
-      }
     }
 
     const gameplayDelta = this.feel.stepHitstop(realDelta);
@@ -453,6 +519,21 @@ export class Game {
     const adsRequested = inputFrame.adsHeld && !weaponState.reloading;
     this.weapons.setAds(adsRequested);
 
+    // Monitor-distance FOV sensitivity scaling during ADS so zoomed aiming stays steady and controllable
+    const baseFov = this.tuning.baseFov;
+    const activeFov = this.weapons.getCurrentFov(baseFov, this.player.sprinting);
+    const adsLookScale =
+      adsRequested || weaponState.adsAlpha > 0.001
+        ? THREE.MathUtils.clamp(
+            Math.tan(THREE.MathUtils.degToRad(Math.max(20, Math.min(120, activeFov)) * 0.5)) /
+              Math.tan(THREE.MathUtils.degToRad(baseFov * 0.5)),
+            0.35,
+            1.0,
+          )
+        : 1.0;
+    const scaledLookX = inputFrame.lookDeltaX * adsLookScale;
+    const scaledLookY = inputFrame.lookDeltaY * adsLookScale;
+
     // Player movement & camera look
     const recoilOffset = this.weapons.getCameraRecoilOffset();
     this.player.update(
@@ -460,8 +541,8 @@ export class Game {
       {
         forward: inputFrame.forward,
         right: inputFrame.right,
-        lookDeltaX: inputFrame.lookDeltaX,
-        lookDeltaY: inputFrame.lookDeltaY,
+        lookDeltaX: scaledLookX,
+        lookDeltaY: scaledLookY,
         sprint: inputFrame.sprint && !adsRequested,
         crouch: inputFrame.crouch,
         jumpPressed: inputFrame.jumpPressed,
@@ -493,8 +574,8 @@ export class Game {
         crouching: this.player.stance === 'crouch',
         sliding: this.player.stance === 'slide',
         tacSprinting: this.player.tacSprinting,
-        lookDeltaX: inputFrame.lookDeltaX,
-        lookDeltaY: inputFrame.lookDeltaY,
+        lookDeltaX: scaledLookX,
+        lookDeltaY: scaledLookY,
         reducedMotion: this.reducedMotion,
       },
       laserDist,
@@ -523,6 +604,7 @@ export class Game {
         const died = this.player.applyDamage(damage, attackerPos);
         if (died) {
           this.mode = 'kia';
+          this.input.setLookEnabled(false);
           this.weapons.viewmodel.group.visible = false;
           this.input.exitPointerLock();
         }
@@ -544,6 +626,7 @@ export class Game {
     if (this.encounters.missionComplete && this.mode === 'playing') {
       this.mode = 'victory';
       this.score += 500;
+      this.input.setLookEnabled(false);
       this.weapons.viewmodel.group.visible = false;
       this.input.exitPointerLock();
     }
@@ -1157,6 +1240,13 @@ export class Game {
           z: this.player?.position.z ?? 18.5,
         },
         speed: this.player ? Math.hypot(this.player.velocity.x, this.player.velocity.z) : 0,
+        yaw: this.player?.yaw ?? 0,
+        pitch: this.player?.pitch ?? 0,
+      },
+      input: {
+        pointerLocked: this.input.isPointerLocked(),
+        sensitivity: this.input.getSensitivity(),
+        rejectedSpikes: this.input.getRejectedSpikeCount(),
       },
       renderer: {
         calls: info.render.calls,

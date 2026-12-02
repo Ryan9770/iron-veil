@@ -120,8 +120,13 @@ export class PlayerController {
     }
 
     // 1. Look orientation (mouse delta or keyboard fallback)
-    this.yaw -= input.lookDeltaX;
-    this.pitch = THREE.MathUtils.clamp(this.pitch - input.lookDeltaY, -PITCH_LIMIT, PITCH_LIMIT);
+    const safeLookX = Number.isFinite(input.lookDeltaX) ? input.lookDeltaX : 0;
+    const safeLookY = Number.isFinite(input.lookDeltaY) ? input.lookDeltaY : 0;
+    this.yaw -= safeLookX;
+    if (this.yaw > Math.PI || this.yaw < -Math.PI) {
+      this.yaw = Math.atan2(Math.sin(this.yaw), Math.cos(this.yaw));
+    }
+    this.pitch = THREE.MathUtils.clamp(this.pitch - safeLookY, -PITCH_LIMIT, PITCH_LIMIT);
 
     // 2. CoD health regeneration after 4.5s clear of incoming damage
     this.timeSinceLastDamage += dt;

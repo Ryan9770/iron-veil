@@ -1,3 +1,24 @@
+export const DEFAULT_MOUSE_SENSITIVITY = 0.0014;
+export const MIN_MOUSE_SENSITIVITY = 0.00025;
+export const MAX_MOUSE_SENSITIVITY = 0.0045;
+
+// Hard angular cap per rendered frame (~25.8 deg/frame = >1500 deg/sec at 60fps).
+// Legitimate fast flicks remain crisp while single-frame 180/360 spin glitches become impossible.
+const MAX_FRAME_LOOK_RAD = 0.45;
+const HARD_EVENT_LOOK_RAD = 0.72;
+const HIGH_POLL_DT_MS = 14;
+const HIGH_POLL_SPIKE_RAD = 0.16;
+const HIGH_POLL_MIN_JUMP_RAD = 0.09;
+const STD_POLL_SPIKE_RAD = 0.36;
+const STD_POLL_MIN_JUMP_RAD = 0.24;
+const POST_LOCK_IGNORE_COUNT = 2;
+const POST_LOCK_IGNORE_WINDOW_MS = 150;
+const KEY_TURN_RAD_PER_SEC = 1.9;
+
+export interface FpsInputOptions {
+  onPointerLockExit?: () => void;
+}
+
 export interface FpsInputSnapshot {
   forward: number;
   right: number;
@@ -19,6 +40,7 @@ export interface FpsInputSnapshot {
 
 export class FpsInput {
   private readonly keys = new Set<string>();
+  private readonly onPointerLockExit?: () => void;
   private mouseDeltaX = 0;
   private mouseDeltaY = 0;
   private fireHeld = false;
@@ -32,7 +54,22 @@ export class FpsInput {
   private weaponSwitchQueued: 'm4a1' | 'm19' | 'cycle' | null = null;
   private crouchToggled = false;
   private pointerLocked = false;
-  private mouseSensitivity = 0.0021;
+  private lookEnabled = false;
+  private mouseSensitivity = DEFAULT_MOUSE_SENSITIVITY;
+
+  // Pointer-lock transition stabilization & Chromium/Windows movementX spike rejection state
+  private postLockIgnoreEvents = 0;
+  private lockAcquiredAtMs = 0;
+  private pauseIgnoreUntilMs = 0;
+  private recentAngStep = 0;
+  private lastMoveTimeMs = 0;
+  private rejectedSpikeCount = 0;
+
+  // Clean CSS-pixel fallback drag tracking when Pointer Lock is unavailable
+  private dragActive = false;
+  private lastDragClientX = 0;
+  private lastDragClientY = 0;
+
   private touchMoveX = 0;
   private touchMoveY = 0;
   private touchFire = false;
@@ -42,7 +79,8 @@ export class FpsInput {
   private activeLookTouchId: number | null = null;
   private activeStickTouchId: number | null = null;
 
-  constructor(private readonly canvas: HTMLCanvasElement) {
+  constructor(private readonly canvas: HTMLCanvasElement, options?: FpsInputOptions) {
+    this.onPointerLockExit = options?.onPointerLockExit;
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('mousemove', this.onMouseMove);
@@ -61,15 +99,36 @@ export class FpsInput {
       (navigator.maxTouchPoints > 0 && Math.min(window.innerWidth, window.innerHeight) <= 767);
     if (isTouchPrimary) return;
 
-    try {
-      if (document.pointerLockElement !== this.canvas && typeof this.canvas.requestPointerLock === 'function') {
-        void Promise.resolve(this.canvas.requestPointerLock()).catch(() => {
-          // Headless / automated browsers may decline pointer lock; keyboard/mouse fallback stays live.
-        });
-      }
-    } catch {
-      // Ignore pointer lock rejection in automated tests.
+    if (document.pointerLockElement === this.canvas || typeof this.canvas.requestPointerLock !== 'function') {
+      return;
     }
+
+    // Prefer raw unadjusted movement on Windows/Chromium to bypass OS pointer acceleration
+    // and cursor-recenter warp bugs; fall back cleanly to standard pointer lock if unsupported.
+    const tryLock = (unadjusted: boolean) => {
+      try {
+        const result = unadjusted
+          ? (this.canvas.requestPointerLock as (opts?: { unadjustedMovement?: boolean }) => Promise<void> | void)({
+              unadjustedMovement: true,
+            })
+          : this.canvas.requestPointerLock();
+
+        if (result && typeof (result as Promise<unknown>).catch === 'function') {
+          void (result as Promise<unknown>).catch((err: unknown) => {
+            const name = (err as { name?: string } | null)?.name;
+            if (unadjusted && name !== 'SecurityError') {
+              tryLock(false);
+            }
+          });
+        }
+      } catch {
+        if (unadjusted) {
+          tryLock(false);
+        }
+      }
+    };
+
+    tryLock(true);
   }
 
   exitPointerLock(): void {
@@ -82,15 +141,41 @@ export class FpsInput {
     }
   }
 
+  setLookEnabled(enabled: boolean): void {
+    if (this.lookEnabled === enabled) return;
+    this.lookEnabled = enabled;
+    this.mouseDeltaX = 0;
+    this.mouseDeltaY = 0;
+    this.dragActive = false;
+    this.recentAngStep = 0;
+    this.lastMoveTimeMs = 0;
+    if (!enabled) {
+      this.fireHeld = false;
+      this.fireJustPressed = false;
+      this.adsHeld = false;
+    }
+  }
+
   setSensitivity(value: number): void {
-    this.mouseSensitivity = Math.max(0.0005, Math.min(0.008, value));
+    if (!Number.isFinite(value)) return;
+    this.mouseSensitivity = Math.max(MIN_MOUSE_SENSITIVITY, Math.min(MAX_MOUSE_SENSITIVITY, value));
+  }
+
+  getSensitivity(): number {
+    return this.mouseSensitivity;
+  }
+
+  getRejectedSpikeCount(): number {
+    return this.rejectedSpikeCount;
   }
 
   isPointerLocked(): boolean {
     return this.pointerLocked;
   }
 
-  consumeFrame(): FpsInputSnapshot {
+  consumeFrame(deltaSeconds = 1 / 60): FpsInputSnapshot {
+    const dt = Number.isFinite(deltaSeconds) ? Math.max(0, Math.min(deltaSeconds, 0.05)) : 1 / 60;
+
     let forward = 0;
     let right = 0;
     if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) forward += 1;
@@ -101,13 +186,22 @@ export class FpsInput {
     forward += -this.touchMoveY;
     right += this.touchMoveX;
 
-    // Keyboard turn fallback for accessibility & automated playtests without PointerLock
+    // Frame-rate-independent keyboard turn fallback for accessibility & automated playtests
     let keyLookX = 0;
-    if (this.keys.has('ArrowRight')) keyLookX += 0.032;
-    if (this.keys.has('ArrowLeft')) keyLookX -= 0.032;
+    if (this.keys.has('ArrowRight')) keyLookX += KEY_TURN_RAD_PER_SEC * dt;
+    if (this.keys.has('ArrowLeft')) keyLookX -= KEY_TURN_RAD_PER_SEC * dt;
 
-    const lookDeltaX = this.mouseDeltaX * this.mouseSensitivity + keyLookX;
-    const lookDeltaY = this.mouseDeltaY * this.mouseSensitivity;
+    const rawMouseLookX = this.mouseDeltaX * this.mouseSensitivity;
+    const rawMouseLookY = this.mouseDeltaY * this.mouseSensitivity;
+    const clampedMouseX = Number.isFinite(rawMouseLookX)
+      ? Math.max(-MAX_FRAME_LOOK_RAD, Math.min(MAX_FRAME_LOOK_RAD, rawMouseLookX))
+      : 0;
+    const clampedMouseY = Number.isFinite(rawMouseLookY)
+      ? Math.max(-MAX_FRAME_LOOK_RAD, Math.min(MAX_FRAME_LOOK_RAD, rawMouseLookY))
+      : 0;
+
+    const lookDeltaX = clampedMouseX + keyLookX;
+    const lookDeltaY = clampedMouseY;
     this.mouseDeltaX = 0;
     this.mouseDeltaY = 0;
 
@@ -158,6 +252,9 @@ export class FpsInput {
     this.pauseQueued = false;
     this.weaponSwitchQueued = null;
     this.crouchToggled = false;
+    this.dragActive = false;
+    this.recentAngStep = 0;
+    this.lastMoveTimeMs = 0;
   }
 
   dispose(): void {
@@ -173,7 +270,28 @@ export class FpsInput {
   }
 
   private readonly onPointerLockChange = (): void => {
-    this.pointerLocked = document.pointerLockElement === this.canvas;
+    const wasLocked = this.pointerLocked;
+    const nowLocked = document.pointerLockElement === this.canvas;
+    this.pointerLocked = nowLocked;
+
+    // Discard any queued deltas or drag baselines across pointer lock transitions
+    this.mouseDeltaX = 0;
+    this.mouseDeltaY = 0;
+    this.dragActive = false;
+    this.recentAngStep = 0;
+    this.lastMoveTimeMs = 0;
+
+    if (!wasLocked && nowLocked) {
+      this.postLockIgnoreEvents = POST_LOCK_IGNORE_COUNT;
+      this.lockAcquiredAtMs = performance.now();
+    } else if (wasLocked && !nowLocked) {
+      this.fireHeld = false;
+      this.adsHeld = false;
+      this.pauseQueued = false;
+      // Avoid instant pause -> unpause bounce on browsers that fire both pointerlockchange and Escape keydown
+      this.pauseIgnoreUntilMs = performance.now() + 250;
+      this.onPointerLockExit?.();
+    }
   };
 
   private readonly onContextMenu = (event: MouseEvent): void => {
@@ -184,6 +302,11 @@ export class FpsInput {
 
   private readonly onBlur = (): void => {
     this.keys.clear();
+    this.mouseDeltaX = 0;
+    this.mouseDeltaY = 0;
+    this.dragActive = false;
+    this.recentAngStep = 0;
+    this.lastMoveTimeMs = 0;
     this.fireHeld = false;
     this.adsHeld = false;
   };
@@ -208,6 +331,9 @@ export class FpsInput {
     } else if (event.code === 'KeyQ') {
       this.weaponSwitchQueued = 'cycle';
     } else if (event.code === 'KeyP' || event.code === 'Escape') {
+      if (event.code === 'Escape' && performance.now() < this.pauseIgnoreUntilMs) {
+        return;
+      }
       this.pauseQueued = true;
     } else if (event.code === 'KeyF') {
       this.fireJustPressed = true;
@@ -219,14 +345,87 @@ export class FpsInput {
   };
 
   private readonly onMouseMove = (event: MouseEvent): void => {
-    if (this.pointerLocked || (event.buttons & 1) !== 0 || (event.buttons & 2) !== 0) {
-      this.mouseDeltaX += event.movementX;
-      this.mouseDeltaY += event.movementY;
+    if (!this.lookEnabled) return;
+
+    if (this.pointerLocked) {
+      const now = Number.isFinite(event.timeStamp) && event.timeStamp > 0 ? event.timeStamp : performance.now();
+
+      // Drop the first 1-2 cursor-warp recenter events browsers emit right when pointer lock engages
+      if (this.postLockIgnoreEvents > 0) {
+        if (performance.now() - this.lockAcquiredAtMs < POST_LOCK_IGNORE_WINDOW_MS) {
+          this.postLockIgnoreEvents -= 1;
+          return;
+        }
+        this.postLockIgnoreEvents = 0;
+      }
+
+      const dx = event.movementX;
+      const dy = event.movementY;
+      if (!Number.isFinite(dx) || !Number.isFinite(dy) || (dx === 0 && dy === 0)) {
+        return;
+      }
+
+      // Stage 1: Reject OS/Chromium cursor-warp jumps crossing a large fraction of the viewport
+      const viewportCap = Math.max(480, Math.min(window.innerWidth || 1280, window.innerHeight || 720) * 0.45);
+      if (Math.abs(dx) > viewportCap || Math.abs(dy) > viewportCap) {
+        this.rejectedSpikeCount += 1;
+        return;
+      }
+
+      // Stage 2: DPI-independent angular outlier & high-polling-rate discontinuity rejection
+      const angMag = Math.hypot(dx * this.mouseSensitivity, dy * this.mouseSensitivity);
+      if (angMag > HARD_EVENT_LOOK_RAD) {
+        this.rejectedSpikeCount += 1;
+        return;
+      }
+
+      const dtMs = this.lastMoveTimeMs > 0 ? Math.max(0, now - this.lastMoveTimeMs) : 16;
+      const effectiveRecent = this.recentAngStep * Math.exp(-dtMs / 45);
+      const isHighPollSpike =
+        dtMs < HIGH_POLL_DT_MS &&
+        angMag > HIGH_POLL_SPIKE_RAD &&
+        angMag > Math.max(HIGH_POLL_MIN_JUMP_RAD, effectiveRecent * 6);
+      const isStdPollSpike =
+        dtMs >= HIGH_POLL_DT_MS &&
+        angMag > STD_POLL_SPIKE_RAD &&
+        angMag > Math.max(STD_POLL_MIN_JUMP_RAD, effectiveRecent * 7);
+
+      if (isHighPollSpike || isStdPollSpike) {
+        this.rejectedSpikeCount += 1;
+        return;
+      }
+
+      this.recentAngStep = effectiveRecent * 0.55 + angMag * 0.45;
+      this.lastMoveTimeMs = now;
+      this.mouseDeltaX += dx;
+      this.mouseDeltaY += dy;
+      return;
+    }
+
+    // Fallback drag-look when Pointer Lock is not active (uses clean CSS clientX/clientY deltas)
+    if (this.dragActive && ((event.buttons & 1) !== 0 || (event.buttons & 2) !== 0)) {
+      const dx = event.clientX - this.lastDragClientX;
+      const dy = event.clientY - this.lastDragClientY;
+      this.lastDragClientX = event.clientX;
+      this.lastDragClientY = event.clientY;
+      if (Number.isFinite(dx) && Number.isFinite(dy) && Math.abs(dx) <= 240 && Math.abs(dy) <= 240) {
+        this.mouseDeltaX += dx;
+        this.mouseDeltaY += dy;
+      }
     }
   };
 
   private readonly onMouseDown = (event: MouseEvent): void => {
     if (event.target !== this.canvas && !this.pointerLocked) return;
+
+    if (this.lookEnabled && !this.pointerLocked && event.target === this.canvas) {
+      this.dragActive = true;
+      this.lastDragClientX = event.clientX;
+      this.lastDragClientY = event.clientY;
+      // Request Pointer Lock synchronously inside the user gesture handler
+      this.requestPointerLock();
+    }
+
     if (event.button === 0) {
       this.fireHeld = true;
       this.fireJustPressed = true;
@@ -238,6 +437,9 @@ export class FpsInput {
   private readonly onMouseUp = (event: MouseEvent): void => {
     if (event.button === 0) this.fireHeld = false;
     if (event.button === 2) this.adsHeld = false;
+    if ((event.buttons & 1) === 0 && (event.buttons & 2) === 0) {
+      this.dragActive = false;
+    }
   };
 
   private readonly onWheel = (event: WheelEvent): void => {
@@ -301,6 +503,7 @@ export class FpsInput {
     this.canvas.addEventListener(
       'touchstart',
       (e) => {
+        if (!this.lookEnabled) return;
         const touch = e.changedTouches[0];
         if (!touch || this.activeLookTouchId !== null) return;
         this.activeLookTouchId = touch.identifier;
@@ -312,18 +515,27 @@ export class FpsInput {
     this.canvas.addEventListener(
       'touchmove',
       (e) => {
+        if (!this.lookEnabled) return;
         for (const touch of Array.from(e.changedTouches)) {
           if (touch.identifier !== this.activeLookTouchId) continue;
-          this.mouseDeltaX += (touch.clientX - this.lastTouchLookX) * 1.4;
-          this.mouseDeltaY += (touch.clientY - this.lastTouchLookY) * 1.4;
+          const dx = touch.clientX - this.lastTouchLookX;
+          const dy = touch.clientY - this.lastTouchLookY;
           this.lastTouchLookX = touch.clientX;
           this.lastTouchLookY = touch.clientY;
+          if (Number.isFinite(dx) && Number.isFinite(dy) && Math.abs(dx) <= 180 && Math.abs(dy) <= 180) {
+            this.mouseDeltaX += dx * 2.0;
+            this.mouseDeltaY += dy * 2.0;
+          }
         }
       },
       { passive: true },
     );
-    const endLook = () => {
-      this.activeLookTouchId = null;
+    const endLook = (e: TouchEvent) => {
+      for (const touch of Array.from(e.changedTouches)) {
+        if (touch.identifier === this.activeLookTouchId) {
+          this.activeLookTouchId = null;
+        }
+      }
     };
     this.canvas.addEventListener('touchend', endLook, { passive: true });
     this.canvas.addEventListener('touchcancel', endLook, { passive: true });

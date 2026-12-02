@@ -17,6 +17,7 @@ export interface CodHudCallbacks {
   onQualityChange: (q: 'ultra' | 'high' | 'balanced') => void;
   onBodycamToggle: (enabled: boolean) => void;
   onMuteToggle: (muted: boolean) => void;
+  onSensitivityChange: (scale: number) => void;
 }
 
 type HitmarkerKind = 'hit' | 'headshot' | 'kill' | 'armor';
@@ -206,8 +207,10 @@ export class CodHud {
   private readonly aarTimeEl: HTMLElement;
   private readonly aarScoreEl: HTMLElement;
 
-  // Setting button references (synced across title & pause overlays)
+  // Setting control references (synced across title & pause overlays)
   private readonly settingButtons: HTMLButtonElement[];
+  private readonly sensitivitySliders: HTMLInputElement[];
+  private readonly sensitivityReadouts: HTMLElement[];
 
   // Responsive mobile touch controls (optional elements)
   private readonly touchStickEl: HTMLElement | null;
@@ -227,6 +230,7 @@ export class CodHud {
   private quality: QualityPreset = 'high';
   private bodycamEnabled = false;
   private muted = false;
+  private sensitivityScale = 1.0;
 
   // Pre-allocated vectors (zero per-frame allocations)
   private readonly tmpProj = new THREE.Vector3();
@@ -361,6 +365,12 @@ export class CodHud {
     this.aarScoreEl = this.requireEl('#cod-aar-score');
 
     this.settingButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.seg-btn[data-setting]'));
+    this.sensitivitySliders = Array.from(
+      document.querySelectorAll<HTMLInputElement>('input[data-setting="sensitivity"]'),
+    );
+    this.sensitivityReadouts = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-setting-value="sensitivity"]'),
+    );
 
     this.touchStickEl = document.querySelector<HTMLElement>('#touch-stick');
     this.touchFireBtnEl = document.querySelector<HTMLElement>('#touch-fire-btn');
@@ -405,6 +415,19 @@ export class CodHud {
 
   setBodycamMode(enabled: boolean): void {
     this.setBodycamHudMode(enabled);
+  }
+
+  setSensitivityScale(scale: number): void {
+    const next = clamp(Number.isFinite(scale) ? scale : 1.0, 0.2, 2.5);
+    this.sensitivityScale = next;
+    const formatted = next.toFixed(2);
+    const sliderVal = String(Number(formatted));
+    for (const slider of this.sensitivitySliders) {
+      slider.value = sliderVal;
+    }
+    for (const readout of this.sensitivityReadouts) {
+      readout.textContent = `${formatted}×`;
+    }
   }
 
   triggerHitmarker(kind: HitmarkerKind): void {
@@ -749,6 +772,20 @@ export class CodHud {
           }
         }
       });
+    }
+
+    for (const slider of this.sensitivitySliders) {
+      const listener = () => {
+        const parsed = Number.parseFloat(slider.value);
+        if (!Number.isFinite(parsed)) return;
+        const clamped = clamp(parsed, 0.2, 2.5);
+        if (Math.abs(clamped - this.sensitivityScale) > 1e-4) {
+          this.setSensitivityScale(clamped);
+          this.callbacks.onSensitivityChange(clamped);
+        }
+      };
+      slider.addEventListener('input', listener);
+      this.cleanups.push(() => slider.removeEventListener('input', listener));
     }
   }
 

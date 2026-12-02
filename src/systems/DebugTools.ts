@@ -18,7 +18,7 @@ export class DebugTools {
     this.gui = new GUI({ title: 'IRON VEIL // Tuning' });
     this.gui.add(tuning, 'exposure', 0.6, 1.8, 0.01).onChange(onChange);
     this.gui.add(tuning, 'baseFov', 60, 95, 1).onChange(onChange);
-    this.gui.add(tuning, 'sensitivity', 0.0008, 0.005, 0.0001).onChange(onChange);
+    this.gui.add(tuning, 'sensitivity', 0.00025, 0.0045, 0.00005).onChange(onChange);
     this.gui.add(tuning, 'maxDpr', 1, 2, 0.25).onChange(onChange);
     this.gui.add(tuning, 'bodycam').onChange(onChange);
   }
