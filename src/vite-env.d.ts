@@ -46,6 +46,7 @@ interface ThreeGameDiagnostics {
     pingMs: number | null;
     rivalAlive: boolean;
     rivalPosition: { x: number; y: number; z: number } | null;
+    forfeitWin?: boolean;
   };
   renderer: {
     calls: number;

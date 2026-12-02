@@ -117,6 +117,10 @@ export interface DuelSelfDeathPayload {
   explosive: boolean;
 }
 
+export interface DuelForfeitPayload {
+  type: 'forfeit';
+}
+
 export type DuelEventMessage =
   | DuelHelloPayload
   | DuelFirePayload
@@ -126,7 +130,8 @@ export type DuelEventMessage =
   | DuelPropDestroyPayload
   | DuelRoundSyncPayload
   | DuelRematchPayload
-  | DuelSelfDeathPayload;
+  | DuelSelfDeathPayload
+  | DuelForfeitPayload;
 
 export interface DuelPingPayload {
   id: number;

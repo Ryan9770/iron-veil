@@ -462,7 +462,9 @@ export class Game {
       },
       onMatchFinished: (localWon) => {
         if (localWon) {
-          this.duelKills += 1;
+          if (!this.duel?.forfeitWin) {
+            this.duelKills += 1;
+          }
           this.score += 500;
         }
         this.mode = localWon ? 'victory' : 'kia';
@@ -1561,6 +1563,7 @@ export class Game {
                 y: this.duel.remotePlayer.group.position.y,
                 z: this.duel.remotePlayer.group.position.z,
               },
+              forfeitWin: this.duel.forfeitWin,
             }
           : {
               active: false,
@@ -1574,6 +1577,7 @@ export class Game {
               pingMs: null,
               rivalAlive: false,
               rivalPosition: null,
+              forfeitWin: false,
             },
       renderer: {
         calls: info.render.calls,

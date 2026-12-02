@@ -159,3 +159,79 @@ test('1v1 P2P duel connects two players, syncs movement, registers kills, and ad
   expect(guestConsoleErrors).toEqual([]);
   expect(guestPageErrors).toEqual([]);
 });
+
+test('1v1 P2P duel awards instant forfeit victory when rival disconnects mid-match', async ({
+  context,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== 'desktop-chrome',
+    'Desktop 2-tab P2P forfeit victory E2E test',
+  );
+  test.setTimeout(60_000);
+
+  const hostPage = await context.newPage();
+  const guestPage = await context.newPage();
+
+  const hostConsoleErrors: string[] = [];
+  const hostPageErrors: string[] = [];
+  hostPage.on('console', (m) => {
+    if (m.type() === 'error') hostConsoleErrors.push(m.text());
+  });
+  hostPage.on('pageerror', (e) => hostPageErrors.push(e.message));
+
+  await Promise.all([
+    hostPage.goto('/?transport=local'),
+    guestPage.goto('/?transport=local'),
+  ]);
+
+  await Promise.all([
+    hostPage.waitForFunction(() => (window.__THREE_GAME_DIAGNOSTICS__?.frame ?? 0) > 10),
+    guestPage.waitForFunction(() => (window.__THREE_GAME_DIAGNOSTICS__?.frame ?? 0) > 10),
+  ]);
+
+  await hostPage.locator('#cod-mode-duel').click();
+  await hostPage.locator('#cod-btn-duel-create').click();
+  const badge = (await hostPage.locator('#cod-duel-room-badge').textContent()) ?? '';
+  const roomCode = badge.match(/ROOM:\s*([A-Z0-9]+)/)![1];
+
+  await guestPage.locator('#cod-mode-duel').click();
+  await guestPage.locator('#cod-duel-code-input').fill(roomCode);
+  await guestPage.locator('#cod-btn-duel-join').click();
+
+  await Promise.all([
+    hostPage.waitForFunction(
+      () =>
+        window.__THREE_GAME_DIAGNOSTICS__?.mode === 'playing' &&
+        window.__THREE_GAME_DIAGNOSTICS__?.duel?.phase === 'live',
+      { timeout: 12_000 },
+    ),
+    guestPage.waitForFunction(
+      () =>
+        window.__THREE_GAME_DIAGNOSTICS__?.mode === 'playing' &&
+        window.__THREE_GAME_DIAGNOSTICS__?.duel?.phase === 'live',
+      { timeout: 12_000 },
+    ),
+  ]);
+
+  // Guest pauses and clicks LEAVE DUEL mid-match
+  await guestPage.keyboard.press('Escape');
+  await expect(guestPage.locator('#cod-btn-pause-leave')).toBeVisible();
+  await guestPage.locator('#cod-btn-pause-leave').click();
+
+  // Host must immediately receive forfeit victory & see Main Menu (no Rematch)
+  await hostPage.waitForFunction(
+    () =>
+      window.__THREE_GAME_DIAGNOSTICS__?.mode === 'victory' &&
+      window.__THREE_GAME_DIAGNOSTICS__?.duel?.forfeitWin === true,
+    { timeout: 5_000 },
+  );
+
+  await expect(hostPage.locator('#cod-aar-overlay')).toBeVisible();
+  await expect(hostPage.locator('#cod-aar-outcome')).toHaveText('DUEL VICTORY');
+  await expect(hostPage.locator('#cod-aar-sub')).toContainText('RIVAL FORFEITED');
+  await expect(hostPage.locator('#cod-btn-redeploy')).toBeHidden();
+  await expect(hostPage.locator('#cod-btn-aar-menu')).toBeVisible();
+
+  expect(hostConsoleErrors).toEqual([]);
+  expect(hostPageErrors).toEqual([]);
+});

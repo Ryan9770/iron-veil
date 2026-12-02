@@ -242,6 +242,7 @@ export class CodHud {
   private readonly objBannerEl: HTMLElement;
   private readonly pauseRestartBtnEl: HTMLButtonElement;
   private readonly pauseLeaveBtnEl: HTMLButtonElement;
+  private readonly aarRedeployBtnEl: HTMLButtonElement;
   private readonly aarRedeployLabelEl: HTMLElement;
   private readonly aarMenuBtnEl: HTMLButtonElement;
 
@@ -431,6 +432,7 @@ export class CodHud {
     this.objBannerEl = this.requireEl('#cod-objective');
     this.pauseRestartBtnEl = this.requireEl<HTMLButtonElement>('#cod-btn-pause-restart');
     this.pauseLeaveBtnEl = this.requireEl<HTMLButtonElement>('#cod-btn-pause-leave');
+    this.aarRedeployBtnEl = this.requireEl<HTMLButtonElement>('#cod-btn-redeploy');
     this.aarRedeployLabelEl = this.requireEl('#cod-btn-redeploy-label');
     this.aarMenuBtnEl = this.requireEl<HTMLButtonElement>('#cod-btn-aar-menu');
 
@@ -537,6 +539,11 @@ export class CodHud {
     this.pauseRestartBtnEl.hidden = this.activeSessionDuel;
     this.pauseLeaveBtnEl.hidden = !this.activeSessionDuel;
     this.aarMenuBtnEl.hidden = !this.activeSessionDuel;
+    const canRematch =
+      this.activeSessionDuel &&
+      Boolean(this.duelLobbyState?.connected) &&
+      !this.duelLobbyState?.forfeitWin;
+    this.aarRedeployBtnEl.hidden = this.activeSessionDuel && !canRematch;
     if (!this.activeSessionDuel) {
       this.aarRedeployLabelEl.textContent = 'REDEPLOY';
     } else if (this.duelLobbyState?.rematchPending) {
@@ -2132,7 +2139,9 @@ export class CodHud {
 
     if (snapshot.duel?.active) {
       this.aarOutcomeEl.textContent = isVictory ? 'DUEL VICTORY' : 'DUEL DEFEAT';
-      this.aarSubEl.textContent = `FINAL SCORE ${snapshot.duel.localScore} — ${snapshot.duel.rivalScore} // FIRST TO ${snapshot.duel.maxWins}`;
+      this.aarSubEl.textContent = snapshot.duel.forfeitWin
+        ? `RIVAL FORFEITED // FINAL SCORE ${snapshot.duel.localScore} — ${snapshot.duel.rivalScore}`
+        : `FINAL SCORE ${snapshot.duel.localScore} — ${snapshot.duel.rivalScore} // FIRST TO ${snapshot.duel.maxWins}`;
     } else {
       this.aarOutcomeEl.textContent = isVictory ? 'MISSION ACCOMPLISHED' : 'KILLED IN ACTION';
       this.aarSubEl.textContent = isVictory

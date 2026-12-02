@@ -71,6 +71,7 @@ export class DuelManager {
   connected = false;
   localRematchReady = false;
   remoteRematchReady = false;
+  forfeitWin = false;
   statusText = 'WAITING FOR RIVAL...';
 
   readonly remotePlayer: RemotePlayer;
@@ -93,6 +94,7 @@ export class DuelManager {
   private pingSeq = 0;
   private readonly pendingPings = new Map<number, number>();
   private roundResolved = false;
+  private readonly beforeUnloadHandler: () => void;
 
   constructor(
     scene: THREE.Scene,
@@ -122,6 +124,13 @@ export class DuelManager {
       onPing: (payload) => this.handlePing(payload),
       onError: (msg) => this.handleTransportError(msg),
     });
+
+    this.beforeUnloadHandler = () => {
+      if (!this.disposed && this.connected && this.isMatchInProgress()) {
+        this.transport.sendEvent({ type: 'forfeit' });
+      }
+    };
+    window.addEventListener('beforeunload', this.beforeUnloadHandler);
 
     this.notifyStatus();
   }
@@ -176,6 +185,7 @@ export class DuelManager {
       connected: this.connected,
       statusText: this.statusText,
       rematchPending: this.localRematchReady,
+      forfeitWin: this.forfeitWin,
     };
   }
 
@@ -344,11 +354,40 @@ export class DuelManager {
 
   dispose(): void {
     if (this.disposed) return;
+    if (this.connected && this.isMatchInProgress()) {
+      this.transport.sendEvent({ type: 'forfeit' });
+    }
     this.disposed = true;
+    window.removeEventListener('beforeunload', this.beforeUnloadHandler);
     this.pendingPings.clear();
     this.transport.dispose();
     this.scene.remove(this.remotePlayer.group);
     this.remotePlayer.dispose();
+  }
+
+  private isMatchInProgress(): boolean {
+    return this.phase === 'countdown' || this.phase === 'live' || this.phase === 'round_over';
+  }
+
+  private awardForfeitVictory(): void {
+    if (this.disposed || this.forfeitWin || !this.isMatchInProgress()) return;
+    this.forfeitWin = true;
+    this.connected = false;
+    this.remotePeerId = null;
+    this.phase = 'match_over';
+    this.statusText = 'RIVAL FORFEITED // VICTORY';
+    this.remotePlayer.setVisible(false);
+
+    this.events.emit('killfeed:add', {
+      killer: 'GHOST-1',
+      victim: 'RIVAL',
+      weapon: 'FORFEIT',
+      headshot: false,
+      explosive: false,
+    });
+
+    this.notifyStatus();
+    this.callbacks.onMatchFinished(true);
   }
 
   private handlePeerConnected(peerId: string): void {
@@ -367,10 +406,16 @@ export class DuelManager {
 
   private handlePeerDisconnected(peerId: string): void {
     if (this.disposed || this.remotePeerId !== peerId) return;
+    if (this.isMatchInProgress()) {
+      this.awardForfeitVictory();
+      return;
+    }
     this.connected = false;
     this.remotePeerId = null;
-    this.phase = 'disconnected';
-    this.statusText = 'RIVAL DISCONNECTED';
+    if (this.phase !== 'match_over') {
+      this.phase = 'disconnected';
+      this.statusText = 'RIVAL DISCONNECTED';
+    }
     this.remotePlayer.setVisible(false);
     this.notifyStatus();
   }
@@ -520,6 +565,11 @@ export class DuelManager {
           this.statusText = 'RIVAL WANTS REMATCH';
           this.notifyStatus();
         }
+        break;
+      }
+
+      case 'forfeit': {
+        this.awardForfeitVictory();
         break;
       }
     }

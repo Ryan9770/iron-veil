@@ -65,6 +65,7 @@ export interface DuelHudSnapshot {
   connected: boolean;
   statusText: string;
   rematchPending: boolean;
+  forfeitWin?: boolean;
 }
 
 export interface PlayerHudSnapshot {
