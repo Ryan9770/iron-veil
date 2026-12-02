@@ -506,6 +506,7 @@ export class CodHud {
     if (!snapshot || !snapshot.active) {
       this.duelEntryRowEl.hidden = false;
       this.duelStatusCardEl.hidden = true;
+      this.duelCopyBtnEl.hidden = false;
       this.duelScoreboardEl.hidden = true;
       this.duelCountdownEl.hidden = true;
       this.objBannerEl.hidden = false;
@@ -514,8 +515,19 @@ export class CodHud {
     }
 
     this.setSelectedTitleMode('duel');
+    if (snapshot.phase === 'room_full') {
+      this.duelEntryRowEl.hidden = false;
+      this.duelStatusCardEl.hidden = false;
+      this.duelCopyBtnEl.hidden = true;
+      this.duelRoomBadgeEl.textContent = `ROOM: ${snapshot.roomCode}`;
+      this.duelStatusTextEl.textContent = snapshot.statusText;
+      this.syncPauseAndAarButtons();
+      return;
+    }
+
     this.duelEntryRowEl.hidden = true;
     this.duelStatusCardEl.hidden = false;
+    this.duelCopyBtnEl.hidden = false;
     this.duelRoomBadgeEl.textContent = `ROOM: ${snapshot.roomCode}`;
     this.duelStatusTextEl.textContent = snapshot.statusText;
     this.updateDuelHudStrip(snapshot);

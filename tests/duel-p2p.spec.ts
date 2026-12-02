@@ -235,3 +235,94 @@ test('1v1 P2P duel awards instant forfeit victory when rival disconnects mid-mat
   expect(hostConsoleErrors).toEqual([]);
   expect(hostPageErrors).toEqual([]);
 });
+
+test('1v1 P2P duel rejects a 3rd player trying to join an active room', async ({
+  context,
+}, testInfo) => {
+  test.skip(
+    testInfo.project.name !== 'desktop-chrome',
+    'Desktop 3-tab P2P room-full rejection E2E test',
+  );
+  test.setTimeout(60_000);
+
+  const hostPage = await context.newPage();
+  const guestPage = await context.newPage();
+  const intruderPage = await context.newPage();
+
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  for (const page of [hostPage, guestPage, intruderPage]) {
+    page.on('console', (m) => {
+      if (m.type() === 'error') consoleErrors.push(m.text());
+    });
+    page.on('pageerror', (e) => pageErrors.push(e.message));
+  }
+
+  await Promise.all([
+    hostPage.goto('/?transport=local'),
+    guestPage.goto('/?transport=local'),
+  ]);
+
+  await Promise.all([
+    hostPage.waitForFunction(() => (window.__THREE_GAME_DIAGNOSTICS__?.frame ?? 0) > 10),
+    guestPage.waitForFunction(() => (window.__THREE_GAME_DIAGNOSTICS__?.frame ?? 0) > 10),
+  ]);
+
+  await hostPage.locator('#cod-mode-duel').click();
+  await hostPage.locator('#cod-btn-duel-create').click();
+  const badge = (await hostPage.locator('#cod-duel-room-badge').textContent()) ?? '';
+  const roomCode = badge.match(/ROOM:\s*([A-Z0-9]+)/)![1];
+
+  await guestPage.locator('#cod-mode-duel').click();
+  await guestPage.locator('#cod-duel-code-input').fill(roomCode);
+  await guestPage.locator('#cod-btn-duel-join').click();
+
+  await Promise.all([
+    hostPage.waitForFunction(
+      () =>
+        window.__THREE_GAME_DIAGNOSTICS__?.mode === 'playing' &&
+        window.__THREE_GAME_DIAGNOSTICS__?.duel?.phase === 'live',
+      { timeout: 12_000 },
+    ),
+    guestPage.waitForFunction(
+      () =>
+        window.__THREE_GAME_DIAGNOSTICS__?.mode === 'playing' &&
+        window.__THREE_GAME_DIAGNOSTICS__?.duel?.phase === 'live',
+      { timeout: 12_000 },
+    ),
+  ]);
+
+  // 3rd player opens the invite link and attempts to join the full room
+  await intruderPage.goto(`/?transport=local&room=${roomCode}`);
+  await intruderPage.waitForFunction(() => (window.__THREE_GAME_DIAGNOSTICS__?.frame ?? 0) > 10);
+  await intruderPage.locator('#cod-btn-duel-join').click();
+
+  await intruderPage.waitForFunction(
+    () => window.__THREE_GAME_DIAGNOSTICS__?.duel?.phase === 'room_full',
+    { timeout: 5_000 },
+  );
+
+  const intruderDiag = await intruderPage.evaluate(() => window.__THREE_GAME_DIAGNOSTICS__);
+  expect(intruderDiag?.mode).toBe('title');
+  expect(intruderDiag?.duel?.phase).toBe('room_full');
+
+  await expect(intruderPage.locator('#cod-duel-status-card')).toBeVisible();
+  await expect(intruderPage.locator('#cod-duel-status-text')).toContainText('ROOM FULL');
+  await expect(intruderPage.locator('#cod-duel-entry-row')).toBeVisible();
+  await expect(intruderPage.locator('#cod-btn-duel-copy')).toBeHidden();
+
+  // Existing host and guest remain undisturbed in their live duel
+  const [hostDiag, guestDiag] = await Promise.all([
+    hostPage.evaluate(() => window.__THREE_GAME_DIAGNOSTICS__),
+    guestPage.evaluate(() => window.__THREE_GAME_DIAGNOSTICS__),
+  ]);
+  expect(hostDiag?.mode).toBe('playing');
+  expect(hostDiag?.duel?.phase).toBe('live');
+  expect(hostDiag?.duel?.connected).toBe(true);
+  expect(guestDiag?.mode).toBe('playing');
+  expect(guestDiag?.duel?.phase).toBe('live');
+  expect(guestDiag?.duel?.connected).toBe(true);
+
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
+});

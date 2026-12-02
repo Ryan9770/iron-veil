@@ -11,6 +11,7 @@ export interface DuelTransportCallbacks {
   onState: (payload: DuelStatePayload, fromPeerId: string) => void;
   onEvent: (msg: DuelEventMessage, fromPeerId: string) => void;
   onPing: (payload: DuelPingPayload, fromPeerId: string) => void;
+  onRoomFull: () => void;
   onError: (message: string) => void;
 }
 
@@ -55,6 +56,7 @@ class TrysteroDuelTransport implements DuelTransport {
     this.room = joinRoom(
       {
         appId: TRYSTERO_APP_ID,
+        maxUsers: 2,
         rtcConfig: DEFAULT_RTC_CONFIG,
         relayConfig: {
           warnOnRelayFailure: false,
@@ -83,6 +85,8 @@ class TrysteroDuelTransport implements DuelTransport {
           if (this.opponentPeerId === null) {
             this.opponentPeerId = peerId;
             this.callbacks.onPeerConnected(peerId);
+          } else if (peerId !== this.opponentPeerId) {
+            void this.eventAction.send({ type: 'roomFull' }, { target: peerId }).catch(() => undefined);
           }
         },
         { replay: true },
@@ -102,7 +106,9 @@ class TrysteroDuelTransport implements DuelTransport {
     this.unsubs.push(
       this.room.onError((err) => {
         if (this.disposed) return;
-        if (err.code === 'peer-connect-failed' || err.code === 'relay-failed') {
+        if (err.code === 'room-full') {
+          this.callbacks.onRoomFull();
+        } else if (err.code === 'peer-connect-failed' || err.code === 'relay-failed') {
           this.callbacks.onError(err.message);
         }
       }),
@@ -111,7 +117,10 @@ class TrysteroDuelTransport implements DuelTransport {
     this.unsubs.push(
       this.stateAction.onMessage((data, ctx) => {
         if (this.disposed) return;
-        if (this.opponentPeerId && ctx.peerId !== this.opponentPeerId) return;
+        if (this.opponentPeerId && ctx.peerId !== this.opponentPeerId) {
+          void this.eventAction.send({ type: 'roomFull' }, { target: ctx.peerId }).catch(() => undefined);
+          return;
+        }
         if (!this.opponentPeerId) {
           this.opponentPeerId = ctx.peerId;
           this.callbacks.onPeerConnected(ctx.peerId);
@@ -123,7 +132,14 @@ class TrysteroDuelTransport implements DuelTransport {
     this.unsubs.push(
       this.eventAction.onMessage((data, ctx) => {
         if (this.disposed) return;
-        if (this.opponentPeerId && ctx.peerId !== this.opponentPeerId) return;
+        if (data.type === 'roomFull') {
+          this.callbacks.onRoomFull();
+          return;
+        }
+        if (this.opponentPeerId && ctx.peerId !== this.opponentPeerId) {
+          void this.eventAction.send({ type: 'roomFull' }, { target: ctx.peerId }).catch(() => undefined);
+          return;
+        }
         if (!this.opponentPeerId) {
           this.opponentPeerId = ctx.peerId;
           this.callbacks.onPeerConnected(ctx.peerId);
@@ -175,10 +191,11 @@ class TrysteroDuelTransport implements DuelTransport {
 type LocalEnvelope =
   | { kind: 'bc-join'; from: string }
   | { kind: 'bc-join-ack'; from: string; to: string }
+  | { kind: 'bc-room-full'; from: string; to: string }
   | { kind: 'bc-leave'; from: string }
-  | { kind: 'state'; from: string; payload: DuelStatePayload }
-  | { kind: 'event'; from: string; payload: DuelEventMessage }
-  | { kind: 'ping'; from: string; payload: DuelPingPayload };
+  | { kind: 'state'; from: string; to: string; payload: DuelStatePayload }
+  | { kind: 'event'; from: string; to: string; payload: DuelEventMessage }
+  | { kind: 'ping'; from: string; to: string; payload: DuelPingPayload };
 
 class BroadcastChannelDuelTransport implements DuelTransport {
   readonly localPeerId = makeLocalId('bc');
@@ -211,17 +228,17 @@ class BroadcastChannelDuelTransport implements DuelTransport {
 
   sendState(payload: DuelStatePayload): void {
     if (this.disposed || !this.opponentPeerId) return;
-    this.post({ kind: 'state', from: this.localPeerId, payload });
+    this.post({ kind: 'state', from: this.localPeerId, to: this.opponentPeerId, payload });
   }
 
   sendEvent(msg: DuelEventMessage): void {
     if (this.disposed || !this.opponentPeerId) return;
-    this.post({ kind: 'event', from: this.localPeerId, payload: msg });
+    this.post({ kind: 'event', from: this.localPeerId, to: this.opponentPeerId, payload: msg });
   }
 
   sendPing(payload: DuelPingPayload): void {
     if (this.disposed || !this.opponentPeerId) return;
-    this.post({ kind: 'ping', from: this.localPeerId, payload });
+    this.post({ kind: 'ping', from: this.localPeerId, to: this.opponentPeerId, payload });
   }
 
   dispose(): void {
@@ -255,6 +272,15 @@ class BroadcastChannelDuelTransport implements DuelTransport {
         if (isNew) {
           this.callbacks.onPeerConnected(msg.from);
         }
+      } else {
+        this.post({ kind: 'bc-room-full', from: this.localPeerId, to: msg.from });
+      }
+      return;
+    }
+
+    if (msg.kind === 'bc-room-full') {
+      if (msg.to === this.localPeerId) {
+        this.callbacks.onRoomFull();
       }
       return;
     }
@@ -276,6 +302,7 @@ class BroadcastChannelDuelTransport implements DuelTransport {
       return;
     }
 
+    if (msg.to !== this.localPeerId) return;
     if (this.opponentPeerId && msg.from !== this.opponentPeerId) return;
 
     if (msg.kind === 'state') {

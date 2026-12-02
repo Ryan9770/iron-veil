@@ -122,6 +122,7 @@ export class DuelManager {
       onState: (payload) => this.handleRemoteState(payload),
       onEvent: (msg) => this.handleRemoteEvent(msg),
       onPing: (payload) => this.handlePing(payload),
+      onRoomFull: () => this.handleRoomFull(),
       onError: (msg) => this.handleTransportError(msg),
     });
 
@@ -426,6 +427,17 @@ export class DuelManager {
     this.notifyStatus();
   }
 
+  private handleRoomFull(): void {
+    if (this.disposed || this.helloReceived) return;
+    this.connected = false;
+    this.remotePeerId = null;
+    this.phase = 'room_full';
+    this.statusText = 'ROOM FULL (2/2) // DUEL IN PROGRESS';
+    this.transport.dispose();
+    this.remotePlayer.setVisible(false);
+    this.notifyStatus();
+  }
+
   private handleRemoteState(payload: DuelStatePayload): void {
     if (this.disposed) return;
     this.remotePlayer.pushState(payload);
@@ -570,6 +582,11 @@ export class DuelManager {
 
       case 'forfeit': {
         this.awardForfeitVictory();
+        break;
+      }
+
+      case 'roomFull': {
+        this.handleRoomFull();
         break;
       }
     }

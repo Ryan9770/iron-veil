@@ -14,7 +14,8 @@ export type DuelPhase =
   | 'live'
   | 'round_over'
   | 'match_over'
-  | 'disconnected';
+  | 'disconnected'
+  | 'room_full';
 
 export type DuelStance = 'stand' | 'crouch' | 'slide' | 'air';
 
@@ -121,6 +122,10 @@ export interface DuelForfeitPayload {
   type: 'forfeit';
 }
 
+export interface DuelRoomFullPayload {
+  type: 'roomFull';
+}
+
 export type DuelEventMessage =
   | DuelHelloPayload
   | DuelFirePayload
@@ -131,7 +136,8 @@ export type DuelEventMessage =
   | DuelRoundSyncPayload
   | DuelRematchPayload
   | DuelSelfDeathPayload
-  | DuelForfeitPayload;
+  | DuelForfeitPayload
+  | DuelRoomFullPayload;
 
 export interface DuelPingPayload {
   id: number;
