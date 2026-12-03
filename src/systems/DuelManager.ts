@@ -11,6 +11,7 @@ import {
   type DuelPingPayload,
   type DuelRole,
   type DuelRoundSyncPayload,
+  type DuelSpawnPoint,
   type DuelStance,
   type DuelStatePayload,
 } from '../net/DuelProtocol';
@@ -45,13 +46,39 @@ export interface DuelManagerCallbacks {
   onRemoteGrenade: (origin: THREE.Vector3, velocity: THREE.Vector3) => void;
   onRemotePropDestroyed: (id: string) => void;
   onStatusChanged: (snapshot: DuelHudSnapshot) => void;
+  resolveSafeSpawn?: (candidate: THREE.Vector3) => THREE.Vector3 | null;
 }
 
-const DUEL_SPAWNS: ReadonlyArray<{ pos: THREE.Vector3; yaw: number }> = [
-  // Spawn 0: South Courtyard facing North (-Z)
-  { pos: new THREE.Vector3(0, 0, 18.5), yaw: 0 },
-  // Spawn 1: North Safehouse Ground Floor facing South (+Z)
-  { pos: new THREE.Vector3(0, 0.28, -14.6), yaw: Math.PI },
+const FALLBACK_SPAWNS: readonly [DuelSpawnPoint, DuelSpawnPoint] = [
+  { x: 0, y: 0, z: 18.5, yaw: 0 },
+  { x: 0, y: 0.28, z: -14.6, yaw: Math.PI },
+];
+
+const DUEL_SPAWN_CANDIDATES: ReadonlyArray<{ x: number; y: number; z: number; jitter: number }> = [
+  { x: 0.0, y: 0.0, z: 18.5, jitter: 2.2 },
+  { x: -8.5, y: 0.0, z: 18.0, jitter: 2.0 },
+  { x: 8.5, y: 0.0, z: 18.0, jitter: 2.0 },
+  { x: -16.5, y: 0.0, z: 16.5, jitter: 1.8 },
+  { x: 16.5, y: 0.0, z: 16.5, jitter: 1.8 },
+  { x: -9.5, y: 0.0, z: 11.5, jitter: 1.8 },
+  { x: 9.5, y: 0.0, z: 11.5, jitter: 1.8 },
+  { x: 0.0, y: 0.0, z: 12.0, jitter: 2.0 },
+  { x: -15.4, y: 0.0, z: 7.1, jitter: 1.5 },
+  { x: 18.6, y: 0.0, z: 10.3, jitter: 1.5 },
+  { x: 12.2, y: 0.0, z: 3.2, jitter: 1.4 },
+  { x: -5.3, y: 0.0, z: 0.5, jitter: 1.5 },
+  { x: 5.8, y: 0.0, z: 1.1, jitter: 1.5 },
+  { x: -15.0, y: 0.0, z: -2.0, jitter: 1.4 },
+  { x: 19.6, y: 0.0, z: -3.5, jitter: 1.5 },
+  { x: -10.4, y: 0.0, z: -6.8, jitter: 1.3 },
+  { x: 8.3, y: 0.0, z: -4.8, jitter: 1.4 },
+  { x: 17.8, y: 0.0, z: -10.5, jitter: 1.5 },
+  { x: -21.0, y: 0.0, z: -15.2, jitter: 1.5 },
+  { x: 0.0, y: 0.28, z: -14.6, jitter: 1.2 },
+  { x: -8.2, y: 0.28, z: -15.0, jitter: 1.1 },
+  { x: 8.5, y: 0.28, z: -15.2, jitter: 1.1 },
+  { x: -9.5, y: 3.8, z: -14.0, jitter: 0.9 },
+  { x: 12.6, y: 3.8, z: -8.8, jitter: 0.7 },
 ];
 
 const STATE_SEND_INTERVAL_S = 1 / DUEL_STATE_SEND_HZ;
@@ -66,7 +93,7 @@ export class DuelManager {
   guestScore = 0;
   countdownRemaining = 0;
   roundOverTimer = 0;
-  hostSpawnIndex: 0 | 1 = 0;
+  hostSpawnIndex = 0;
   pingMs: number | null = null;
   connected = false;
   localRematchReady = false;
@@ -94,6 +121,10 @@ export class DuelManager {
   private pingSeq = 0;
   private readonly pendingPings = new Map<number, number>();
   private roundResolved = false;
+  private currentHostSpawn: DuelSpawnPoint = { ...FALLBACK_SPAWNS[0] };
+  private currentGuestSpawn: DuelSpawnPoint = { ...FALLBACK_SPAWNS[1] };
+  private lastHostSpawn: DuelSpawnPoint | null = null;
+  private lastGuestSpawn: DuelSpawnPoint | null = null;
   private readonly beforeUnloadHandler: () => void;
 
   constructor(
@@ -165,10 +196,9 @@ export class DuelManager {
     return this.role === 'host' ? this.guestScore : this.hostScore;
   }
 
-  getSpawnForRole(role: DuelRole, hostSpawnIdx: 0 | 1): { pos: THREE.Vector3; yaw: number } {
-    const idx = role === 'host' ? hostSpawnIdx : ((1 - hostSpawnIdx) as 0 | 1);
-    const s = DUEL_SPAWNS[idx];
-    return { pos: s.pos.clone(), yaw: s.yaw };
+  getSpawnForRole(role: DuelRole, _hostSpawnIdx?: number): { pos: THREE.Vector3; yaw: number } {
+    const s = role === 'host' ? this.currentHostSpawn : this.currentGuestSpawn;
+    return { pos: new THREE.Vector3(s.x, s.y, s.z), yaw: s.yaw };
   }
 
   getSnapshot(): DuelHudSnapshot {
@@ -594,7 +624,12 @@ export class DuelManager {
 
   private hostStartRound(roundNum: number): void {
     this.roundNumber = roundNum;
-    this.hostSpawnIndex = ((roundNum - 1) % 2) as 0 | 1;
+    const { host, guest } = this.pickRandomRoundSpawns();
+    this.currentHostSpawn = host;
+    this.currentGuestSpawn = guest;
+    this.lastHostSpawn = host;
+    this.lastGuestSpawn = guest;
+    this.hostSpawnIndex = Math.floor(Math.random() * DUEL_SPAWN_CANDIDATES.length);
     this.phase = 'countdown';
     this.countdownRemaining = DUEL_COUNTDOWN_SECONDS;
     this.roundResolved = false;
@@ -602,7 +637,7 @@ export class DuelManager {
     this.remoteRematchReady = false;
     this.statusText = `ROUND ${roundNum} // GET READY`;
 
-    this.beginLocalRound(roundNum, this.hostSpawnIndex);
+    this.beginLocalRound(roundNum, host, guest);
     this.broadcastRoundSync('countdown', null);
     this.notifyStatus();
   }
@@ -617,13 +652,103 @@ export class DuelManager {
     this.hostStartRound(1);
   }
 
-  private beginLocalRound(roundNum: number, hostSpawnIdx: 0 | 1): void {
-    const localSpawn = this.getSpawnForRole(this.role, hostSpawnIdx);
-    const rivalRole: DuelRole = this.role === 'host' ? 'guest' : 'host';
-    const rivalSpawn = this.getSpawnForRole(rivalRole, hostSpawnIdx);
+  private pickRandomRoundSpawns(): { host: DuelSpawnPoint; guest: DuelSpawnPoint } {
+    const validate =
+      this.callbacks.resolveSafeSpawn ?? ((candidate: THREE.Vector3) => candidate.clone());
 
-    this.remotePlayer.resetForRound(rivalSpawn.pos, rivalSpawn.yaw);
-    this.callbacks.onStartRound(localSpawn.pos, localSpawn.yaw, roundNum);
+    const indices = DUEL_SPAWN_CANDIDATES.map((_, idx) => idx);
+    for (let i = indices.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = indices[i];
+      indices[i] = indices[j];
+      indices[j] = tmp;
+    }
+
+    const horizDistSq = (a: { x: number; z: number }, b: { x: number; z: number }): number => {
+      const dx = a.x - b.x;
+      const dz = a.z - b.z;
+      return dx * dx + dz * dz;
+    };
+
+    const safePool: THREE.Vector3[] = [];
+    for (const idx of indices) {
+      const cand = DUEL_SPAWN_CANDIDATES[idx];
+      let picked: THREE.Vector3 | null = null;
+      for (let attempt = 0; attempt < 2 && !picked; attempt += 1) {
+        const jx = (Math.random() * 2 - 1) * cand.jitter;
+        const jz = (Math.random() * 2 - 1) * cand.jitter;
+        picked = validate(new THREE.Vector3(cand.x + jx, cand.y, cand.z + jz));
+      }
+      if (!picked) {
+        picked = validate(new THREE.Vector3(cand.x, cand.y, cand.z));
+      }
+      if (!picked) continue;
+
+      const tooClose = safePool.some((p) => horizDistSq(p, picked!) < 2.5 * 2.5);
+      if (!tooClose) {
+        safePool.push(picked);
+      }
+    }
+
+    const farOrdered: Array<[THREE.Vector3, THREE.Vector3]> = [];
+    const midOrdered: Array<[THREE.Vector3, THREE.Vector3]> = [];
+    for (let i = 0; i < safePool.length; i += 1) {
+      for (let j = i + 1; j < safePool.length; j += 1) {
+        const dSq = horizDistSq(safePool[i], safePool[j]);
+        if (dSq >= 16 * 16) {
+          farOrdered.push([safePool[i], safePool[j]], [safePool[j], safePool[i]]);
+        } else if (dSq >= 12 * 12) {
+          midOrdered.push([safePool[i], safePool[j]], [safePool[j], safePool[i]]);
+        }
+      }
+    }
+
+    const candidatePairs = farOrdered.length > 0 ? farOrdered : midOrdered;
+    if (candidatePairs.length === 0) {
+      const flip = Math.random() < 0.5;
+      return flip
+        ? { host: { ...FALLBACK_SPAWNS[1] }, guest: { ...FALLBACK_SPAWNS[0] } }
+        : { host: { ...FALLBACK_SPAWNS[0] }, guest: { ...FALLBACK_SPAWNS[1] } };
+    }
+
+    const freshPairs = candidatePairs.filter(
+      ([h, g]) =>
+        (!this.lastHostSpawn || horizDistSq(h, this.lastHostSpawn) >= 4.0 * 4.0) &&
+        (!this.lastGuestSpawn || horizDistSq(g, this.lastGuestSpawn) >= 4.0 * 4.0),
+    );
+    const finalPairs = freshPairs.length > 0 ? freshPairs : candidatePairs;
+    const [hostPos, guestPos] = finalPairs[Math.floor(Math.random() * finalPairs.length)];
+
+    const toSpawnPoint = (pos: THREE.Vector3): DuelSpawnPoint => ({
+      x: Number(pos.x.toFixed(3)),
+      y: Number(pos.y.toFixed(3)),
+      z: Number(pos.z.toFixed(3)),
+      yaw: Number(Math.atan2(pos.x, pos.z + 2).toFixed(4)),
+    });
+
+    return {
+      host: toSpawnPoint(hostPos),
+      guest: toSpawnPoint(guestPos),
+    };
+  }
+
+  private beginLocalRound(
+    roundNum: number,
+    hostSpawn: DuelSpawnPoint,
+    guestSpawn: DuelSpawnPoint,
+  ): void {
+    const localSpawn = this.role === 'host' ? hostSpawn : guestSpawn;
+    const rivalSpawn = this.role === 'host' ? guestSpawn : hostSpawn;
+
+    this.remotePlayer.resetForRound(
+      new THREE.Vector3(rivalSpawn.x, rivalSpawn.y, rivalSpawn.z),
+      rivalSpawn.yaw,
+    );
+    this.callbacks.onStartRound(
+      new THREE.Vector3(localSpawn.x, localSpawn.y, localSpawn.z),
+      localSpawn.yaw,
+      roundNum,
+    );
   }
 
   private resolveRoundWin(
@@ -679,6 +804,8 @@ export class DuelManager {
       countdownRemaining: this.countdownRemaining,
       winner,
       hostSpawnIndex: this.hostSpawnIndex,
+      hostSpawn: this.currentHostSpawn,
+      guestSpawn: this.currentGuestSpawn,
       reason,
     });
   }
@@ -691,12 +818,16 @@ export class DuelManager {
     this.guestScore = sync.guestScore;
     this.countdownRemaining = sync.countdownRemaining;
     this.hostSpawnIndex = sync.hostSpawnIndex;
+    if (sync.hostSpawn && sync.guestSpawn) {
+      this.currentHostSpawn = sync.hostSpawn;
+      this.currentGuestSpawn = sync.guestSpawn;
+    }
 
     if (sync.phase === 'countdown' && prevPhase !== 'countdown') {
       this.localRematchReady = false;
       this.remoteRematchReady = false;
       this.statusText = `ROUND ${sync.roundNumber} // GET READY`;
-      this.beginLocalRound(sync.roundNumber, sync.hostSpawnIndex);
+      this.beginLocalRound(sync.roundNumber, this.currentHostSpawn, this.currentGuestSpawn);
     } else if (sync.phase === 'live') {
       this.statusText = `ROUND ${sync.roundNumber} // FIGHT`;
     } else if (sync.phase === 'round_over') {

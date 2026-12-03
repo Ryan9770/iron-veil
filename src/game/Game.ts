@@ -500,7 +500,28 @@ export class Game {
       onStatusChanged: (snapshot) => {
         this.hud.setDuelLobbyState(snapshot);
       },
+      resolveSafeSpawn: (candidate) => this.resolveSafeDuelSpawn(candidate),
     });
+  }
+
+  private resolveSafeDuelSpawn(candidate: THREE.Vector3, extraClearance = 0.24): THREE.Vector3 | null {
+    const resolved = this.physics?.resolveSafeSpawn(candidate, extraClearance) ?? null;
+    if (!resolved) return null;
+
+    // Also guard against initial destructible barrel/crate footprints (which respawn each round)
+    const margin = 0.36 + extraClearance + 0.08;
+    for (const d of this.map.destructibles) {
+      if (
+        Math.abs(resolved.x - d.x) < d.hx + margin &&
+        Math.abs(resolved.z - d.z) < d.hz + margin &&
+        resolved.y < d.y + d.hy + 0.15 &&
+        resolved.y + 1.9 > d.y - d.hy
+      ) {
+        return null;
+      }
+    }
+
+    return resolved;
   }
 
   private resetDuelRoundState(spawnPos: THREE.Vector3, spawnYaw: number): void {
@@ -522,8 +543,9 @@ export class Game {
       }
     }
 
+    const finalSpawn = this.resolveSafeDuelSpawn(spawnPos, 0.12) ?? spawnPos;
     this.player?.reset();
-    this.player?.setPose(spawnPos, spawnYaw, 0);
+    this.player?.setPose(finalSpawn, spawnYaw, 0);
     this.weapons.viewmodel.group.visible = true;
     this.input.requestPointerLock();
   }

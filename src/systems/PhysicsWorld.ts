@@ -439,6 +439,84 @@ export class PhysicsWorld {
     this.world.propagateModifiedBodyPositionsToColliders();
   }
 
+  resolveSafeSpawn(candidate: THREE.Vector3, extraClearance = 0.24): THREE.Vector3 | null {
+    if (this.disposed) return null;
+
+    if (
+      candidate.x < COMPOUND_BOUNDS.minX + 1.4 ||
+      candidate.x > COMPOUND_BOUNDS.maxX - 1.4 ||
+      candidate.z < COMPOUND_BOUNDS.minZ + 1.4 ||
+      candidate.z > COMPOUND_BOUNDS.maxZ - 1.4
+    ) {
+      return null;
+    }
+
+    const staticGroupFilter = makeInteractionGroups(GROUP_PLAYER, GROUP_STATIC);
+    const groundRay = new RAPIER.Ray(
+      { x: candidate.x, y: candidate.y + 1.1, z: candidate.z },
+      { x: 0, y: -1, z: 0 },
+    );
+    const hit = this.world.castRayAndGetNormal(
+      groundRay,
+      2.0,
+      true,
+      RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+      staticGroupFilter,
+    );
+    if (!hit || hit.timeOfImpact <= 0.05 || hit.normal.y < 0.85) {
+      return null;
+    }
+
+    const groundY = candidate.y + 1.1 - hit.timeOfImpact;
+    if (Math.abs(groundY - candidate.y) > 0.65 || groundY < -0.05) {
+      return null;
+    }
+
+    // Require 4-corner foot support so players never spawn dangling off edges or railings
+    const cornerOffsets: ReadonlyArray<[number, number]> = [
+      [-0.32, -0.32],
+      [0.32, -0.32],
+      [-0.32, 0.32],
+      [0.32, 0.32],
+    ];
+    for (const [ox, oz] of cornerOffsets) {
+      const cornerHit = this.world.castRayAndGetNormal(
+        new RAPIER.Ray({ x: candidate.x + ox, y: groundY + 0.35, z: candidate.z + oz }, { x: 0, y: -1, z: 0 }),
+        0.65,
+        true,
+        RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+        staticGroupFilter,
+      );
+      if (!cornerHit || cornerHit.timeOfImpact <= 0.01 || cornerHit.normal.y < 0.75) {
+        return null;
+      }
+    }
+
+    // Check padded standing capsule clearance against walls, barriers, vehicles, containers
+    const checkRadius = PLAYER_RADIUS + extraClearance;
+    const bottomY = groundY + 0.22;
+    const topY = groundY + 1.92;
+    const capsuleHalfHeight = Math.max(0.05, (topY - bottomY) * 0.5 - checkRadius);
+    const centerY = (bottomY + topY) * 0.5;
+    const overlap = this.world.intersectionWithShape(
+      { x: candidate.x, y: centerY, z: candidate.z },
+      { x: 0, y: 0, z: 0, w: 1 },
+      new RAPIER.Capsule(capsuleHalfHeight, checkRadius),
+      RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+      staticGroupFilter,
+    );
+    if (overlap !== null) {
+      return null;
+    }
+
+    const snappedPos = new THREE.Vector3(candidate.x, groundY, candidate.z);
+    if (!this.hasStandingHeadroom(snappedPos)) {
+      return null;
+    }
+
+    return snappedPos;
+  }
+
   getLastGroundSurface(): SurfaceMaterialType {
     return this.lastGroundSurface;
   }

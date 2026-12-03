@@ -95,6 +95,13 @@ export interface DuelPropDestroyPayload {
   id: string;
 }
 
+export interface DuelSpawnPoint {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+}
+
 export interface DuelRoundSyncPayload {
   type: 'roundSync';
   phase: 'countdown' | 'live' | 'round_over' | 'match_over';
@@ -103,7 +110,9 @@ export interface DuelRoundSyncPayload {
   guestScore: number;
   countdownRemaining: number;
   winner: DuelRole | 'draw' | null;
-  hostSpawnIndex: 0 | 1;
+  hostSpawnIndex: number;
+  hostSpawn?: DuelSpawnPoint;
+  guestSpawn?: DuelSpawnPoint;
   reason?: string;
 }
 

@@ -313,11 +313,21 @@ test('1v1 WebSocket duel connects, syncs rounds, rejects 3rd player, and awards 
       ),
     ]);
 
-    // 3. Verify Host eliminates Guest over WebSocket relay -> Round 2 starts
-    await hostPage.evaluate(() => {
-      window.__THREE_GAME_TEST_HOOKS__?.debugAction?.('teleportTo', { x: 0, y: 0.28, z: -9.5 });
-    });
-    await hostPage.waitForTimeout(180);
+    // Verify Round 1 randomized spawns are separated (>= 12m)
+    const r1HostPos = (await hostPage.evaluate(() => window.__THREE_GAME_DIAGNOSTICS__))!.player.position;
+    const r1GuestPos = (await guestPage.evaluate(() => window.__THREE_GAME_DIAGNOSTICS__))!.player.position;
+    expect(Math.hypot(r1HostPos.x - r1GuestPos.x, r1HostPos.z - r1GuestPos.z)).toBeGreaterThanOrEqual(12);
+
+    // 3. Place both players in clean courtyard sightline, eliminate Guest -> Round 2 starts
+    await Promise.all([
+      guestPage.evaluate(() => {
+        window.__THREE_GAME_TEST_HOOKS__?.debugAction?.('teleportTo', { x: 0, y: 0, z: 14.5 });
+      }),
+      hostPage.evaluate(() => {
+        window.__THREE_GAME_TEST_HOOKS__?.debugAction?.('teleportTo', { x: 0, y: 0, z: 9.0 });
+      }),
+    ]);
+    await hostPage.waitForTimeout(220);
 
     for (let shot = 0; shot < 8; shot += 1) {
       const stillAlive = await guestPage.evaluate(
@@ -349,6 +359,16 @@ test('1v1 WebSocket duel connects, syncs rounds, rejects 3rd player, and awards 
         { timeout: 8_000 },
       ),
     ]);
+
+    const r2HostPos = (await hostPage.evaluate(() => window.__THREE_GAME_DIAGNOSTICS__))!.player.position;
+    const r2GuestPos = (await guestPage.evaluate(() => window.__THREE_GAME_DIAGNOSTICS__))!.player.position;
+    expect(Math.hypot(r2HostPos.x - r2GuestPos.x, r2HostPos.z - r2GuestPos.z)).toBeGreaterThanOrEqual(12);
+    expect(
+      Math.max(
+        Math.hypot(r2HostPos.x - r1HostPos.x, r2HostPos.z - r1HostPos.z),
+        Math.hypot(r2GuestPos.x - r1GuestPos.x, r2GuestPos.z - r1GuestPos.z),
+      ),
+    ).toBeGreaterThanOrEqual(2);
 
     // 4. 3rd player attempts to join active WebSocket room -> immediate room_full rejection
     await intruderPage.goto(`/?${baseQuery}&room=${roomCode}`);

@@ -77,33 +77,47 @@ test('1v1 P2P duel connects two players, syncs movement, registers kills, and ad
     ),
   ]);
 
-  // Verify symmetrical opposite spawns (host z ≈ +18.5, guest z ≈ -14.6)
+  // Verify randomized safe spawns keep opponents separated (>= 12m)
   const r1Host = await hostPage.evaluate(() => window.__THREE_GAME_DIAGNOSTICS__);
   const r1Guest = await guestPage.evaluate(() => window.__THREE_GAME_DIAGNOSTICS__);
-  expect(r1Host?.player.position.z ?? 0).toBeGreaterThan(10);
-  expect(r1Guest?.player.position.z ?? 0).toBeLessThan(-10);
+  const r1HostPos = r1Host!.player.position;
+  const r1GuestPos = r1Guest!.player.position;
+  const r1Separation = Math.hypot(r1HostPos.x - r1GuestPos.x, r1HostPos.z - r1GuestPos.z);
+  expect(r1Separation).toBeGreaterThanOrEqual(12);
 
-  // 4. Verify live movement sync from Host -> Guest
-  const rivalZBefore = r1Guest?.duel?.rivalPosition?.z ?? 999;
+  // 4. Verify unobstructed movement and live position sync from Host -> Guest
+  const rivalBefore = r1Guest?.duel?.rivalPosition ?? { x: 0, y: 0, z: 0 };
   await hostPage.keyboard.down('KeyW');
   await hostPage.waitForTimeout(450);
   await hostPage.keyboard.up('KeyW');
 
+  const r1HostMoved = await hostPage.evaluate(() => window.__THREE_GAME_DIAGNOSTICS__!.player.position);
+  expect(
+    Math.hypot(r1HostMoved.x - r1HostPos.x, r1HostMoved.z - r1HostPos.z),
+  ).toBeGreaterThanOrEqual(0.45);
+
   await expect
     .poll(
       async () =>
-        guestPage.evaluate(
-          () => window.__THREE_GAME_DIAGNOSTICS__?.duel?.rivalPosition?.z ?? 999,
-        ),
+        guestPage.evaluate((before) => {
+          const p = window.__THREE_GAME_DIAGNOSTICS__?.duel?.rivalPosition;
+          if (!p) return 0;
+          return Math.hypot(p.x - before.x, p.z - before.z);
+        }, rivalBefore),
       { timeout: 5_000 },
     )
-    .toBeLessThan(rivalZBefore - 0.5);
+    .toBeGreaterThanOrEqual(0.35);
 
-  // 5. Teleport Host into clean courtyard sightline in front of Guest, aim at Rival, and eliminate Guest
-  await hostPage.evaluate(() => {
-    window.__THREE_GAME_TEST_HOOKS__?.debugAction?.('teleportTo', { x: 0, y: 0.28, z: -9.5 });
-  });
-  await hostPage.waitForTimeout(180);
+  // 5. Place Host and Guest in clean courtyard sightline, aim at Rival, and eliminate Guest
+  await Promise.all([
+    guestPage.evaluate(() => {
+      window.__THREE_GAME_TEST_HOOKS__?.debugAction?.('teleportTo', { x: 0, y: 0, z: 14.5 });
+    }),
+    hostPage.evaluate(() => {
+      window.__THREE_GAME_TEST_HOOKS__?.debugAction?.('teleportTo', { x: 0, y: 0, z: 9.0 });
+    }),
+  ]);
+  await hostPage.waitForTimeout(220);
   await hostPage.evaluate(() => {
     window.__THREE_GAME_TEST_HOOKS__?.debugAction?.('aimAtRival');
   });
@@ -122,7 +136,7 @@ test('1v1 P2P duel connects two players, syncs movement, registers kills, and ad
     await hostPage.waitForTimeout(130);
   }
 
-  // 6. Verify Host scored 1, Guest scored 0, and Round 2 begins with swapped spawns and full HP
+  // 6. Verify Host scored 1, Guest scored 0, and Round 2 begins with safe separated spawns and full HP
   await Promise.all([
     hostPage.waitForFunction(
       () => window.__THREE_GAME_DIAGNOSTICS__?.duel?.localScore === 1,
@@ -138,12 +152,14 @@ test('1v1 P2P duel connects two players, syncs movement, registers kills, and ad
     hostPage.waitForFunction(
       () =>
         window.__THREE_GAME_DIAGNOSTICS__?.duel?.roundNumber === 2 &&
+        window.__THREE_GAME_DIAGNOSTICS__?.duel?.phase === 'live' &&
         window.__THREE_GAME_DIAGNOSTICS__?.health === 100,
       { timeout: 8_000 },
     ),
     guestPage.waitForFunction(
       () =>
         window.__THREE_GAME_DIAGNOSTICS__?.duel?.roundNumber === 2 &&
+        window.__THREE_GAME_DIAGNOSTICS__?.duel?.phase === 'live' &&
         window.__THREE_GAME_DIAGNOSTICS__?.health === 100,
       { timeout: 8_000 },
     ),
@@ -151,8 +167,23 @@ test('1v1 P2P duel connects two players, syncs movement, registers kills, and ad
 
   const r2Host = await hostPage.evaluate(() => window.__THREE_GAME_DIAGNOSTICS__);
   const r2Guest = await guestPage.evaluate(() => window.__THREE_GAME_DIAGNOSTICS__);
-  expect(r2Host?.player.position.z ?? 999).toBeLessThan(-10);
-  expect(r2Guest?.player.position.z ?? -999).toBeGreaterThan(10);
+  const r2HostPos = r2Host!.player.position;
+  const r2GuestPos = r2Guest!.player.position;
+  const r2Separation = Math.hypot(r2HostPos.x - r2GuestPos.x, r2HostPos.z - r2GuestPos.z);
+  expect(r2Separation).toBeGreaterThanOrEqual(12);
+
+  const hostDeltaFromR1 = Math.hypot(r2HostPos.x - r1HostPos.x, r2HostPos.z - r1HostPos.z);
+  const guestDeltaFromR1 = Math.hypot(r2GuestPos.x - r1GuestPos.x, r2GuestPos.z - r1GuestPos.z);
+  expect(Math.max(hostDeltaFromR1, guestDeltaFromR1)).toBeGreaterThanOrEqual(2);
+
+  // Confirm Round 2 spawn is collision-free (player can walk forward immediately)
+  await hostPage.keyboard.down('KeyW');
+  await hostPage.waitForTimeout(350);
+  await hostPage.keyboard.up('KeyW');
+  const r2HostMoved = await hostPage.evaluate(() => window.__THREE_GAME_DIAGNOSTICS__!.player.position);
+  expect(
+    Math.hypot(r2HostMoved.x - r2HostPos.x, r2HostMoved.z - r2HostPos.z),
+  ).toBeGreaterThanOrEqual(0.4);
 
   expect(hostConsoleErrors).toEqual([]);
   expect(hostPageErrors).toEqual([]);
