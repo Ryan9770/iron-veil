@@ -543,7 +543,7 @@ export class CodHud {
     this.soloCtaRowEl.hidden = isDuel;
     this.duelLobbyEl.hidden = !isDuel;
     this.titleBriefEl.textContent = isDuel
-      ? 'Serverless P2P 1v1 tactical gunfight. Create a room and share the link or code, then win 5 rounds.'
+      ? 'Online 1v1 tactical gunfight. Create a room and share the link or code, then win 5 rounds.'
       : 'Infiltrate the rain-slicked safehouse compound, eliminate entrenched hostiles across three tactical phases, and hold the central LZ for extraction.';
   }
 

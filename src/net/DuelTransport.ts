@@ -108,7 +108,9 @@ class TrysteroDuelTransport implements DuelTransport {
         if (this.disposed) return;
         if (err.code === 'room-full') {
           this.callbacks.onRoomFull();
-        } else if (err.code === 'peer-connect-failed' || err.code === 'relay-failed') {
+        } else if (err.code === 'peer-connect-failed') {
+          this.callbacks.onError('P2P BLOCKED BY NAT/FIREWALL — DEPLOY WS RELAY');
+        } else if (err.code === 'relay-failed') {
           this.callbacks.onError(err.message);
         }
       }),
@@ -315,6 +317,185 @@ class BroadcastChannelDuelTransport implements DuelTransport {
   };
 }
 
+type WsServerMessage =
+  | { kind: 'welcome'; peerId: string; opponentPeerId: string | null }
+  | { kind: 'peer-joined'; peerId: string }
+  | { kind: 'peer-left'; peerId: string }
+  | { kind: 'room-full' }
+  | { kind: 'state'; from: string; payload: DuelStatePayload }
+  | { kind: 'event'; from: string; payload: DuelEventMessage }
+  | { kind: 'ping'; from: string; payload: DuelPingPayload };
+
+type WsClientMessage =
+  | { kind: 'state'; payload: DuelStatePayload }
+  | { kind: 'event'; payload: DuelEventMessage }
+  | { kind: 'ping'; payload: DuelPingPayload };
+
+function normalizeWsBaseUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (trimmed.startsWith('https://')) return `wss://${trimmed.slice('https://'.length)}`;
+  if (trimmed.startsWith('http://')) return `ws://${trimmed.slice('http://'.length)}`;
+  if (trimmed.startsWith('wss://') || trimmed.startsWith('ws://')) return trimmed;
+  return `wss://${trimmed}`;
+}
+
+class WebSocketDuelTransport implements DuelTransport {
+  localPeerId = makeLocalId('ws');
+
+  private readonly ws: WebSocket;
+  private keepaliveTimer: number | null = null;
+  private opponentPeerId: string | null = null;
+  private disposed = false;
+  private roomFullRejected = false;
+
+  constructor(
+    roomCode: string,
+    baseUrl: string,
+    private readonly callbacks: DuelTransportCallbacks,
+  ) {
+    const endpoint = `${normalizeWsBaseUrl(baseUrl)}/room/${encodeURIComponent(roomCode)}`;
+    this.ws = new WebSocket(endpoint);
+
+    this.ws.onopen = () => {
+      if (this.disposed || this.roomFullRejected) return;
+      this.keepaliveTimer = window.setInterval(() => {
+        if (!this.disposed && this.ws.readyState === WebSocket.OPEN) {
+          this.ws.send('ping');
+        }
+      }, 20_000);
+    };
+
+    this.ws.onmessage = (ev: MessageEvent) => {
+      if (this.disposed || this.roomFullRejected) return;
+      if (typeof ev.data !== 'string' || ev.data === 'pong') return;
+
+      let msg: WsServerMessage;
+      try {
+        msg = JSON.parse(ev.data) as WsServerMessage;
+      } catch {
+        return;
+      }
+
+      if (msg.kind === 'welcome') {
+        this.localPeerId = msg.peerId;
+        if (msg.opponentPeerId && this.opponentPeerId === null) {
+          this.opponentPeerId = msg.opponentPeerId;
+          this.callbacks.onPeerConnected(msg.opponentPeerId);
+        }
+        return;
+      }
+
+      if (msg.kind === 'peer-joined') {
+        if (this.opponentPeerId === null) {
+          this.opponentPeerId = msg.peerId;
+          this.callbacks.onPeerConnected(msg.peerId);
+        }
+        return;
+      }
+
+      if (msg.kind === 'peer-left') {
+        if (this.opponentPeerId === msg.peerId) {
+          this.opponentPeerId = null;
+          this.callbacks.onPeerDisconnected(msg.peerId);
+        }
+        return;
+      }
+
+      if (msg.kind === 'room-full') {
+        this.roomFullRejected = true;
+        this.clearKeepalive();
+        this.callbacks.onRoomFull();
+        return;
+      }
+
+      if (this.opponentPeerId === null) {
+        this.opponentPeerId = msg.from;
+        this.callbacks.onPeerConnected(msg.from);
+      } else if (msg.from !== this.opponentPeerId) {
+        return;
+      }
+
+      if (msg.kind === 'state') {
+        this.callbacks.onState(msg.payload, msg.from);
+      } else if (msg.kind === 'event') {
+        this.callbacks.onEvent(msg.payload, msg.from);
+      } else if (msg.kind === 'ping') {
+        this.callbacks.onPing(msg.payload, msg.from);
+      }
+    };
+
+    this.ws.onclose = (ev: CloseEvent) => {
+      this.clearKeepalive();
+      if (this.disposed || this.roomFullRejected) return;
+      if (ev.code === 4001) {
+        this.roomFullRejected = true;
+        this.callbacks.onRoomFull();
+        return;
+      }
+      if (this.opponentPeerId) {
+        const prev = this.opponentPeerId;
+        this.opponentPeerId = null;
+        this.callbacks.onPeerDisconnected(prev);
+      } else {
+        this.callbacks.onError('RELAY CONNECTION CLOSED');
+      }
+    };
+
+    this.ws.onerror = () => {
+      if (!this.disposed && !this.roomFullRejected && !this.opponentPeerId) {
+        this.callbacks.onError('RELAY SERVER UNREACHABLE');
+      }
+    };
+  }
+
+  sendState(payload: DuelStatePayload): void {
+    this.send({ kind: 'state', payload });
+  }
+
+  sendEvent(msg: DuelEventMessage): void {
+    this.send({ kind: 'event', payload: msg });
+  }
+
+  sendPing(payload: DuelPingPayload): void {
+    this.send({ kind: 'ping', payload });
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.clearKeepalive();
+    if (
+      this.ws.readyState === WebSocket.OPEN ||
+      this.ws.readyState === WebSocket.CONNECTING
+    ) {
+      try {
+        this.ws.close(1000, 'dispose');
+      } catch {
+        // ignore close errors
+      }
+    }
+  }
+
+  private send(envelope: WsClientMessage): void {
+    if (
+      this.disposed ||
+      this.roomFullRejected ||
+      !this.opponentPeerId ||
+      this.ws.readyState !== WebSocket.OPEN
+    ) {
+      return;
+    }
+    this.ws.send(JSON.stringify(envelope));
+  }
+
+  private clearKeepalive(): void {
+    if (this.keepaliveTimer !== null) {
+      window.clearInterval(this.keepaliveTimer);
+      this.keepaliveTimer = null;
+    }
+  }
+}
+
 export function createDuelTransport(
   roomCode: string,
   callbacks: DuelTransportCallbacks,
@@ -322,6 +503,10 @@ export function createDuelTransport(
   const params = new URLSearchParams(window.location.search);
   if (params.get('transport') === 'local') {
     return new BroadcastChannelDuelTransport(roomCode, callbacks);
+  }
+  const wsUrl = params.get('ws')?.trim() || (import.meta.env.VITE_DUEL_WS_URL ?? '').trim();
+  if (wsUrl && params.get('transport') !== 'p2p') {
+    return new WebSocketDuelTransport(roomCode, wsUrl, callbacks);
   }
   return new TrysteroDuelTransport(roomCode, callbacks);
 }

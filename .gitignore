@@ -8,3 +8,5 @@ public/textures/tactical_fence_mesh.png
 bodycam_game.webp
 *.log
 .DS_Store
+.wrangler/
+.env.local

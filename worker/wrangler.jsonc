@@ -1,0 +1,19 @@
+{
+  "name": "iron-veil-duel-relay",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-04-01",
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "DUEL_ROOM",
+        "class_name": "DuelRoom"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["DuelRoom"]
+    }
+  ]
+}
